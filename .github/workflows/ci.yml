@@ -157,10 +157,36 @@ jobs:
       - run: node scripts/desktop/desktop-account-v4-smoke.mjs
       - run: node scripts/desktop/desktop-layout-drag-smoke.mjs
 
+  desktop-mac:
+    name: macOS desktop (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64, output: mac-arm64 }
+          - { runner: macos-15-intel, arch: x64, output: mac }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run desktop:build
+      - run: npx --no-install electron-builder --mac --${{ matrix.arch }} --dir --publish never
+      - name: Verify packaged app
+        env:
+          SHIXU_PACKAGED_EXE: ${{ github.workspace }}/release/${{ matrix.output }}/拾序.app/Contents/MacOS/拾序
+        run: node scripts/desktop/desktop-mac-smoke.mjs
+
   required:
     name: Required checks
     if: always()
-    needs: [policy, secrets, core, browser, desktop]
+    needs: [policy, secrets, core, browser, desktop, desktop-mac]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

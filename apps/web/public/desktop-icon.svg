@@ -1,5 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <rect x="23" y="23" width="220" height="220" rx="12" fill="#111"/>
   <rect x="10" y="10" width="220" height="220" rx="12" fill="#ffd43b" stroke="#111" stroke-width="10"/>
-  <text x="120" y="174" fill="#111" text-anchor="middle" font-size="153" font-weight="900" font-family="Microsoft YaHei, sans-serif">拾</text>
+  <!-- 拾, outlined from the bundled Noto Sans SC at weight 900. -->
+  <path fill="#111" transform="translate(43.5 179) scale(.153 -.153)" d="
+    M22 359 Q69 368 128.5 380.5 Q188 393 254 408 Q320 423 384 438 L401 304
+    Q314 282 223.5 260 Q133 238 58 220 Z
+    M34 671 H390 V537 H34 Z
+    M148 855 H290 V61 Q290 12 280 -16.5 Q270 -45 241 -61 Q213 -77 173 -82
+    Q133 -87 79 -87 Q76 -59 64.5 -21 Q53 17 40 44 Q66 43 92.5 43 Q119 43 129 43 Q148 43 148 62 Z
+    M499 533 H833 V402 H499 Z M491 76 H811 V-51 H491 Z
+    M437 340 H883 V-96 H734 V213 H578 V-96 H437 Z
+    M714 817 Q741 758 783.5 702 Q826 646 879 599 Q932 552 990 520 Q974 506 954.5 485
+    Q935 464 917.5 442 Q900 420 888 401 Q827 442 774 501.5 Q721 561 678 632.5 Q635 704 604 781 Z
+    M610 859 L745 820 Q698 685 620.5 575.5 Q543 466 437 392 Q427 408 409 428.5
+    Q391 449 371.5 469 Q352 489 336 501 Q399 540 452 597 Q505 654 545.5 721.5 Q586 789 610 859 Z" />
 </svg>

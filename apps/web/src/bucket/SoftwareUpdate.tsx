@@ -52,7 +52,11 @@ export default function SoftwareUpdate() {
       {status && <p>当前版本 {status.version}</p>}
       <div role="status">
         {(error || status?.error) && <p>{error || status?.error}</p>}
-        {phase === "unavailable" && <p>Windows x64 安装版支持软件内更新。</p>}
+        {phase === "unavailable" && (
+          <p>{window.desktop?.platform === "darwin"
+            ? "更新 Mac 版时，请用新的拾序安装包替换应用。"
+            : "Windows x64 安装版支持软件内更新。"}</p>
+        )}
         {phase === "current" && <p>已是最新版本。</p>}
         {phase === "checking" && <p>正在检查更新…</p>}
         {phase === "available" && <p>发现新版本 {status?.available}</p>}

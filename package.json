@@ -28,6 +28,7 @@
     "desktop:build": "tsc -b && vite build --base=/",
     "desktop:start": "npm run desktop:build && electron .",
     "desktop:pack": "npm run desktop:build && electron-builder --win --x64",
+    "desktop:pack:mac": "npm run desktop:build && electron-builder --mac --arm64 --x64 --publish never",
     "test:desktop": "node --test --test-concurrency=1 apps/desktop/*.test.cjs",
     "test:desktop:ui": "node scripts/desktop/desktop-smoke.mjs && node scripts/desktop/desktop-management-smoke.mjs && node scripts/desktop/desktop-ingest-smoke.mjs && node scripts/desktop/desktop-recovery-smoke.mjs && node scripts/desktop/desktop-upgrade-smoke.mjs && node scripts/desktop/desktop-performance-smoke.mjs && node scripts/desktop/desktop-preview-smoke.mjs && node scripts/desktop/desktop-chat-smoke.mjs && node scripts/desktop/desktop-polish-smoke.mjs && node scripts/desktop/desktop-motion-smoke.mjs && node scripts/desktop/desktop-spatial-smoke.mjs && node scripts/desktop/desktop-skins-smoke.mjs && node scripts/desktop/desktop-cloud-smoke.mjs && node scripts/desktop/desktop-ddl-smoke.mjs && node scripts/desktop/desktop-ddl-time-smoke.mjs && node scripts/desktop/desktop-completion-smoke.mjs && node scripts/desktop/desktop-sticker-smoke.mjs && node scripts/desktop/desktop-board-smoke.mjs",
     "sync:start": "node --env-file-if-exists=.env.sync apps/server/sync-server.mjs",
@@ -86,11 +87,11 @@
       "!apps/desktop/**/*.test.cjs",
       "package.json",
       "apps/web/public/desktop-icon.png",
-      "!node_modules/7zip-bin-full/mac/**/*",
-      "!node_modules/7zip-bin-full/linux/**/*",
-      "!node_modules/7zip-bin-full/win/ia32/**/*",
-      "!node_modules/7zip-bin-full/win/arm64/**/*",
-      "!node_modules/7zip-bin-full/win/x64/7zc/**/*",
+      "!node_modules/7zip-bin-full/!(${os})/**/*",
+      "!node_modules/7zip-bin-full/${os}/!(${arch})/**/*",
+      "!node_modules/7zip-bin-full/win/*/7zc/**/*",
+      "!node_modules/7zip-bin-full/mac/*/7zzc",
+      "!node_modules/@napi-rs/canvas-darwin-*/**/*",
       "LICENSE"
     ],
     "win": {
@@ -98,7 +99,22 @@
         "nsis"
       ],
       "icon": "apps/web/public/desktop-icon.ico",
-      "signExecutable": false
+      "signExecutable": false,
+      "asarUnpack": [
+        "node_modules/7zip-bin-full/win/x64/**/*"
+      ]
+    },
+    "mac": {
+      "target": ["dmg"],
+      "artifactName": "Shixu-${version}-mac-${arch}.${ext}",
+      "category": "public.app-category.productivity",
+      "icon": "apps/web/public/desktop-icon.svg",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "notarize": false,
+      "asarUnpack": [
+        "node_modules/7zip-bin-full/mac/**/7zz"
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -106,10 +122,7 @@
       "createDesktopShortcut": true,
       "shortcutName": "拾序",
       "artifactName": "Shixu-Setup-${version}.${ext}"
-    },
-    "asarUnpack": [
-      "node_modules/7zip-bin-full/win/x64/**/*"
-    ]
+    }
   },
-  "description": "拾序 Windows 桌面整理工具"
+  "description": "拾序桌面整理工具"
 }

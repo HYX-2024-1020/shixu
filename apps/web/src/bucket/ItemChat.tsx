@@ -73,7 +73,7 @@ export default function ItemChat({
       <p className="quiet">
         {window.desktop
           ? "可查找当前账号的卡片并核对必要附件，修改、新建或拆成独立卡。发送会产生费用；跨卡片与新增卡片先预览，确认后保存。"
-          : "依据已保存事项和本轮指令处理；发送会产生调用费用。附件实际读取与跨卡片能力请在云端Windows客户端使用。"}
+          : "依据已保存事项和本轮指令处理；发送会产生调用费用。附件实际读取与跨卡片能力请在已连接云账号的拾序桌面版使用。"}
       </p>
       {!!meta.chatCreations && (
         <section className="chat-proposals">

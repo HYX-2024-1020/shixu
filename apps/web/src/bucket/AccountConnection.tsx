@@ -41,7 +41,9 @@ export default function AccountConnection({
     [authMode, setAuthMode] = useState<"login" | "register">("login"),
     [lastAction, setLastAction] = useState(""),
     [actionReceipt, setActionReceipt] = useState(""),
-    [deviceName, setDeviceName] = useState("这台 Windows"),
+    [deviceName, setDeviceName] = useState(
+      window.desktop?.platform === "darwin" ? "这台 Mac" : "这台 Windows",
+    ),
     [state, setState] = useState<State | null>(null),
     [discovering, setDiscovering] = useState(true),
     [connectionFailed, setConnectionFailed] = useState(false),
@@ -422,7 +424,7 @@ export default function AccountConnection({
                     : authHint ||
                       (authMode === "login"
                         ? "已有账号只需账号和密码，不需要邀请码。"
-                        : "同一账号最多3台Windows和1个微信身份。")}
+                        : "同一账号最多 3 台桌面设备和 1 个微信身份。")}
                 </p>
                 {authError && (
                   <p className="account-feedback" role="alert">
@@ -521,8 +523,7 @@ export default function AccountConnection({
           !discovering &&
           !state.capabilities?.features.registration && (
             <p>
-              一个邀请码绑定一台 Windows
-              安装和一个微信身份。换机或重装后丢失凭证，请联系管理员重置。
+              一个邀请码绑定一台桌面设备和一个微信身份。换机或重装后丢失凭证，请联系管理员重置。
             </p>
           )}
       </section>

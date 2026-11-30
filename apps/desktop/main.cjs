@@ -42,7 +42,11 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 app.setName("拾序");
-const privateConnection = app.isPackaged ? readPrivateConnection(process.env.LOCALAPPDATA || app.getPath("appData")) : null;
+const isMac = process.platform === "darwin";
+const iconPath = path.join(__dirname, "../web/public/desktop-icon.png");
+const privateConnection = app.isPackaged && process.platform === "win32"
+  ? readPrivateConnection(process.env.LOCALAPPDATA || app.getPath("appData"))
+  : null;
 // Dedicated desktop profile. Existing browser test data is left in its browser.
 app.setPath(
   "userData",
@@ -67,6 +71,7 @@ const quitAfterSaving = () => {
   app.quit();
 };
 const show = () => {
+  if (mainWindow?.isMinimized()) mainWindow.restore();
   mainWindow?.show();
   mainWindow?.focus();
 };
@@ -76,6 +81,7 @@ else {
   const stopConnection = privateConnection ? startPrivateConnection(privateConnection) : ()=>{};
   app.on("will-quit", stopConnection);
   app.on("second-instance", show);
+  if (isMac) app.on("activate", show);
   app.on("before-quit", (event) => {
     if (quitting) return;
     event.preventDefault();
@@ -262,7 +268,7 @@ else {
         minHeight: Math.min(560, workArea.height),
         backgroundColor: "#faf8f4",
         show: false,
-        icon: path.join(__dirname, "../web/public/desktop-icon.png"),
+        icon: iconPath,
         webPreferences: {
           nodeIntegration: false,
           contextIsolation: true,
@@ -271,7 +277,14 @@ else {
           backgroundThrottling: false,
         },
       });
-      Menu.setApplicationMenu(null);
+      Menu.setApplicationMenu(isMac
+        ? Menu.buildFromTemplate([
+            { role: "appMenu", label: "拾序" },
+            { label: "文件", submenu: [{ role: "close", label: "关闭窗口" }] },
+            { role: "editMenu", label: "编辑" },
+            { role: "windowMenu", label: "窗口" },
+          ])
+        : null);
       mainWindow.webContents.setWindowOpenHandler(({ url }) => {
         const target = externalWebUrl(url);
         if (target) void shell.openExternal(target).catch(() => {});
@@ -283,7 +296,7 @@ else {
           event.preventDefault();
       });
       mainWindow.on("close", (event) => {
-        if (!quitting && tray) {
+        if (!quitting && (isMac || tray)) {
           event.preventDefault();
           mainWindow.hide();
         }
@@ -291,11 +304,9 @@ else {
       mainWindow.once("ready-to-show", show);
       // Keep a strong reference: the tray must survive while the window is hidden.
       try {
-        tray = new Tray(
-          nativeImage.createFromPath(
-            path.join(__dirname, "../web/public/desktop-icon.png"),
-          ),
-        );
+        const icon = nativeImage.createFromPath(iconPath);
+        if (isMac && !app.isPackaged) app.dock.setIcon(icon);
+        tray = new Tray(isMac ? icon.resize({ width: 18, height: 18 }) : icon);
         tray.setToolTip("拾序 · 关闭窗口后仍在整理");
         tray.setContextMenu(
           Menu.buildFromTemplate([
@@ -306,10 +317,11 @@ else {
         );
         tray.on("double-click", show);
       } catch (error) {
-        dialog.showErrorBox(
-          "托盘暂不可用",
-          "关闭窗口将退出拾序。" + error.message,
-        );
+        if (!isMac)
+          dialog.showErrorBox(
+            "托盘暂不可用",
+            "关闭窗口将退出拾序。" + error.message,
+          );
       }
       boardWindow = new BoardWindow({
         BrowserWindow, screen, globalShortcut, root: app.getPath("userData"),

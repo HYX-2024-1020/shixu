@@ -2,7 +2,7 @@
 
 拾序是面向学生和个人的事务与资料整理工具：把通知、截图、附件和零散想法丢进「桶」，在「世界」管理事项，在「DDL」跟进截止日期，在「看板」规划短期与长期任务。
 
-**[下载 Windows 最新版](https://github.com/HYX-2024-1020/shixu/releases/latest) · [拾序官网](https://www.shixunote.top/) · [网页体验版](https://hyx-2024-1020.github.io/shixu/) · [Windows 使用指南](docs/guides/windows.md)**
+**[下载 Windows 最新版](https://github.com/HYX-2024-1020/shixu/releases/latest) · [下载 Mac 版](https://github.com/HYX-2024-1020/shixu/releases/tag/mac-v0.3.33) · [拾序官网](https://www.shixunote.top/) · [网页体验版](https://hyx-2024-1020.github.io/shixu/) · [Windows 使用指南](docs/guides/windows.md)**
 
 ## Windows **0.3.33**
 
@@ -19,7 +19,7 @@
 shixu/
 ├── apps/
 │   ├── web/           # 前端主应用（桶 / 世界 / DDL / 看板 / 管理台 / 应急直连）
-│   ├── desktop/       # Windows Electron 主进程、IPC、原件、备份、看板窗与更新器
+│   ├── desktop/       # Windows / Mac Electron 主进程、IPC、原件、备份与看板窗
 │   ├── miniprogram/   # 微信小程序原生工程
 │   ├── server/        # 同步服务、v4 云端阅读运行时、隔离代理、账本与管理服务
 │   └── website/       # 拾序静态官网（shixunote.top）
@@ -33,13 +33,15 @@ shixu/
 
 ## 快速开始
 
-需要 Node.js **24.x** 与 npm（Windows 桌面运行及原生 UI 测试需要 Windows）：
+需要 Node.js **24.x** 与 npm：
 
 ```bash
 npm ci
 npm run dev            # 网页开发（http://localhost:5173）
-npm run desktop:start  # Windows Electron 桌面端
+npm run desktop:start  # Windows / Mac 桌面端
 ```
+
+在 Mac 上运行 `npm run desktop:pack:mac` 可生成 Apple Silicon 和 Intel 的 DMG。安装与调试见 [Mac 使用指南](docs/guides/macos.md)。
 
 ## 文档与合规
 

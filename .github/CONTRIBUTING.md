@@ -9,7 +9,7 @@
 ```bash
 npm ci
 npm run dev
-# Windows 独立桌面窗口
+# Windows 或 Mac 独立桌面窗口
 npm run desktop:start
 ```
 
@@ -44,7 +44,7 @@ npm run desktop:start
 | Electron/文件/备份/桌面 UI | `npm run test:desktop`、`npm run desktop:build`、`npm run test:desktop:ui`（Windows）                                      |
 | 新增模块                   | 增加模块所需验证并接入 CI；不能引用尚未提交的其他工作区文件                                                                |
 
-CI 对所有 PR 执行核心测试/构建、浏览器 Chromium/WebKit 回归、Windows 桌面回归、PR 规范检查和 Gitleaks 全历史扫描，不按文件路径跳过必需检查。UI 测试使用隔离 profile 和模拟接口。没有实际执行的验证必须在 PR 中明确标注，不能用“应该通过”代替结果。
+CI 对所有 PR 执行核心测试/构建、浏览器 Chromium/WebKit 回归、Windows 桌面回归、两种 Mac 架构的应用包启动检查、PR 规范检查和 Gitleaks 全历史扫描。UI 测试使用隔离 profile 和模拟接口。没有实际执行的验证必须在 PR 中明确标注，不能用“应该通过”代替结果。
 
 本地浏览器测试默认使用 Edge，CI 使用 Chromium/WebKit。首次运行可能需要安装浏览器：
 

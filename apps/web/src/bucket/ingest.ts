@@ -145,7 +145,7 @@ export async function ingestAttachment(
           "这是分卷压缩包，首版不自动合并；请先在外部合并或解压，再投递完整包或其中的文件",
         );
       if (["zip", "rar", "7z"].includes(extension)) {
-        if (!window.desktop) throw new Error("压缩包请使用 Windows 桌面版读取");
+        if (!window.desktop) throw new Error("压缩包请使用拾序桌面版读取");
         const entries = await window.desktop.archive(
           await blob.arrayBuffer(),
           extension,
@@ -257,7 +257,7 @@ export async function ingestAttachment(
       } else if (["doc", "xls", "ppt"].includes(extension)) {
         if (!window.desktop)
           throw new Error(
-            "旧版 Office 请使用 Windows 桌面版或另存为现代 Office / PDF",
+            "旧版 Office 请使用拾序桌面版或另存为现代 Office / PDF",
           );
         sources.push({
           id,
