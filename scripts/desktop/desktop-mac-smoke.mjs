@@ -41,11 +41,15 @@ try {
   assert.equal(await page.evaluate(() => window.desktop.platform), "darwin");
   assert.equal(await application.evaluate(() => process.arch), process.arch);
 
-  const labels = await application.evaluate(({ app, Menu }) => {
+  const { labels, resources } = await application.evaluate(({ app, Menu }) => {
     if (!app.isPackaged) throw new Error("Expected a packaged application");
-    return Menu.getApplicationMenu().items.map((item) => item.label);
+    return {
+      labels: Menu.getApplicationMenu().items.map((item) => item.label),
+      resources: process.getBuiltinModule("fs").readdirSync(app.getAppPath()).sort(),
+    };
   });
   assert.deepEqual(labels, ["拾序", "文件", "编辑", "窗口"]);
+  assert.deepEqual(resources, ["LICENSE", "apps", "dist", "node_modules", "package.json"]);
   await application.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0].close(),
   );

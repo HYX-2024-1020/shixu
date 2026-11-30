@@ -87,7 +87,11 @@
       "!apps/desktop/**/*.test.cjs",
       "package.json",
       "apps/web/public/desktop-icon.png",
-      "!node_modules/7zip-bin-full/linux/**/*",
+      "!node_modules/7zip-bin-full/!(${os})/**/*",
+      "!node_modules/7zip-bin-full/${os}/!(${arch})/**/*",
+      "!node_modules/7zip-bin-full/win/*/7zc/**/*",
+      "!node_modules/7zip-bin-full/mac/*/7zzc",
+      "!node_modules/@napi-rs/canvas-darwin-*/**/*",
       "LICENSE"
     ],
     "win": {
@@ -96,12 +100,6 @@
       ],
       "icon": "apps/web/public/desktop-icon.ico",
       "signExecutable": false,
-      "files": [
-        "!node_modules/7zip-bin-full/mac/**/*",
-        "!node_modules/7zip-bin-full/win/ia32/**/*",
-        "!node_modules/7zip-bin-full/win/arm64/**/*",
-        "!node_modules/7zip-bin-full/win/x64/7zc/**/*"
-      ],
       "asarUnpack": [
         "node_modules/7zip-bin-full/win/x64/**/*"
       ]
@@ -114,11 +112,6 @@
       "identity": "-",
       "hardenedRuntime": false,
       "notarize": false,
-      "files": [
-        "!node_modules/@napi-rs/canvas{,-*}/**/*",
-        "!node_modules/7zip-bin-full/win/**/*",
-        "!node_modules/7zip-bin-full/mac/**/7zzc"
-      ],
       "asarUnpack": [
         "node_modules/7zip-bin-full/mac/**/7zz"
       ]
