@@ -2,6 +2,10 @@
 
 安装包与校验值：[最新 Release](https://github.com/HYX-2024-1020/shixu/releases/latest)。main 可能包含后续开发更新，不等于已经替换的安装包。
 
+## Mac 0.3.33 · 2026-11-30
+
+新增 Mac 桌面版，支持 Apple Silicon 和 Intel。保留桶、世界、DDL、悬浮看板、附件预览、本机备份和账号空间，并加入 macOS 菜单与 Dock 恢复。[发行说明](releases/macos-0.3.33.md)。
+
 ## 0.3.33 · 2026-11-21
 
 修复 GitHub 匿名 API 限流时软件无法检查更新的问题。[发行说明](releases/windows-0.3.33.md)。

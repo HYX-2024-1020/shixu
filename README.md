@@ -2,7 +2,7 @@
 
 拾序是面向学生和个人的事务与资料整理工具：把通知、截图、附件和零散想法丢进「桶」，在「世界」管理事项，在「DDL」跟进截止日期，在「看板」规划短期与长期任务。
 
-**[下载 Windows 最新版](https://github.com/HYX-2024-1020/shixu/releases/latest) · [拾序官网](https://www.shixunote.top/) · [网页体验版](https://hyx-2024-1020.github.io/shixu/) · [Windows 使用指南](docs/guides/windows.md)**
+**[下载 Windows 最新版](https://github.com/HYX-2024-1020/shixu/releases/latest) · [下载 Mac 版](https://github.com/HYX-2024-1020/shixu/releases/tag/mac-v0.3.33) · [拾序官网](https://www.shixunote.top/) · [网页体验版](https://hyx-2024-1020.github.io/shixu/) · [Windows 使用指南](docs/guides/windows.md)**
 
 ## Windows **0.3.33**
 
