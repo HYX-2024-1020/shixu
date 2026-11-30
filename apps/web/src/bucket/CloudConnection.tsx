@@ -97,7 +97,7 @@ export default function CloudConnection({
             切回本机资料
           </button>
           <p>
-            设备授权由 Windows
+            设备授权由桌面端
             加密保存。离线操作留在本机，恢复网络后重试；云端空间的本机备份与自动清理尚未开放。
           </p>
         </>

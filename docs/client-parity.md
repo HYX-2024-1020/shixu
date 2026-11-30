@@ -1,3 +1,9 @@
+## macOS 桌面版
+
+- **macOS**：复用 Electron 桌面端的本机资料、桶、世界、DDL、悬浮看板、备份和账号同步。增加 Dock 激活、系统菜单及按芯片区分的 DMG。账号服务继续使用现有桌面设备协议，由 HTTPS 连接。安装包更新使用手动替换。
+- **Windows**：保留 NSIS 安装和软件内更新；两端共用的设备名额、看板快捷键说明与文件读取文案适配 Mac。
+- **微信小程序**：沿用现有账号协议、生成物与发布流程。
+
 ## 2026-11-28 Monorepo 根目录收拢与顶层结构整理
 
 将仓库根目录从 42 项收拢为 19 项（7 个顶层目录 + 12 个工程必需根文件）：多端代码统一归入 `apps/{web,desktop,miniprogram,server,website}/`，共享规则迁入 `packages/shared/`，端到端测试与夹具合并为 `tests/{e2e,fixtures}/`，社区规范迁入 `.github/`，说明文档归口至 `docs/`，部署环境变量模板迁入 `deploy/env/`，删除已废弃的 `Dockerfile`/`.dockerignore`/`.prettierignore`。

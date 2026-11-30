@@ -38,6 +38,7 @@ function Contents({ floating }: { floating: boolean }) {
     palette: "classic",
     cardColor: "#ffda32",
     shortcutAvailable: true,
+    shortcutLabel: "",
   });
   const [browserAppearance, setBrowserAppearance] = useState(() => {
     if (host) return { palette: "classic", cardColor: "#ffda32" };
@@ -445,7 +446,7 @@ function Contents({ floating }: { floating: boolean }) {
                 </label>
                 {!settings.shortcutAvailable ? (
                   <small role="status">
-                    Ctrl+Alt+B 已被占用，可通过主程序打开看板。
+                    快捷键 {settings.shortcutLabel} 已被占用，可通过主程序打开看板。
                   </small>
                 ) : null}
               </details>

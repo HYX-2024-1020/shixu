@@ -417,6 +417,7 @@ class BoardWindow {
       return {
         ...this.settings,
         shortcutAvailable: this.shortcutRegistered !== false,
+        shortcutLabel: process.platform === "darwin" ? "⌘⌥B" : "Ctrl+Alt+B",
         showSequence: this.showSequence,
       };
     if (action === "show") {

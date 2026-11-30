@@ -1233,8 +1233,9 @@ class AccountWorkspace extends CloudWorkspace {
       ...(action === "claim"
         ? {}
         : {
+            // The deployed service uses this wire value for signed desktop devices.
             platform: "windows",
-            deviceName: value.deviceName || "拾序 Windows",
+            deviceName: value.deviceName || (process.platform === "darwin" ? "拾序 Mac" : "拾序 Windows"),
             publicKey: pair.publicKey,
           }),
       ...(value.replaceBindingId

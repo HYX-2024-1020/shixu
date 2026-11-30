@@ -3,6 +3,7 @@ interface Window {
   flushBoardDraft?: () => Promise<void>;
   flushDesktopDraft?: () => Promise<void>;
   desktop?: {
+    platform?: string;
     board?: BoardHost;
     update?(
       action: "status" | "check" | "download" | "install",
