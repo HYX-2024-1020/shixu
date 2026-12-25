@@ -8,12 +8,14 @@ import {
   Eye,
 } from "lucide-react";
 import type { Attachment, Packet } from "./types";
-import { apiUrl } from "./service";
 import AttachmentPreview from "./AttachmentPreview";
 import LinkText from "./LinkText";
-import { readingView, processingView } from "../../../../packages/shared/reading-view.mjs";
+import {
+  readingView,
+  processingView,
+} from "../../../../packages/shared/reading-view.mjs";
 import { readableFileName } from "./file-display";
-import { allPackets } from "./store";
+import { allPackets, readAttachmentBlob } from "./store";
 import { errorMessage } from "./error-message";
 
 function Original({
@@ -33,14 +35,12 @@ function Original({
 }) {
   const [url, setUrl] = useState("");
   useEffect(() => {
+    setUrl("");
     if (!a.blob) return;
     const objectUrl = URL.createObjectURL(a.blob);
     setUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
   }, [a.blob]);
-  const href =
-    url ||
-    (packet.remote ? apiUrl("attachments/" + encodeURIComponent(a.id)) : "");
   return (
     <div className={`source-file ${a.deletedAt ? "source-deleted" : ""}`}>
       <button
@@ -71,13 +71,22 @@ function Original({
         <div>
           {!a.deletedAt && (
             <a
-              href={href || undefined}
+              href={url || undefined}
               download={a.name}
               aria-label={`保存 ${a.name}`}
-              onClick={(e) => {
-                if (!href) {
-                  e.preventDefault();
-                  notify("原件不在此设备");
+              onClick={async (e) => {
+                if (url) return;
+                e.preventDefault();
+                try {
+                  const blob = await readAttachmentBlob(a);
+                  if (!blob) return notify("原件不在此设备");
+                  const link = document.createElement("a");
+                  link.href = URL.createObjectURL(blob);
+                  link.download = a.name;
+                  link.click();
+                  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+                } catch (error) {
+                  notify(errorMessage(error));
                 }
               }}
             >

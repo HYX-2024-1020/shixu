@@ -404,3 +404,48 @@ test("a locked board cannot resize; an unlocked corner keeps the opposite corner
   const restored = new BoardWindow({ root });
   assert.deepEqual(restored.settings.modeBounds.rail, bounds);
 });
+
+for (const active of ["", "https://synthetic.invalid"]) {
+  test(
+    "board load and save read zero original bytes in " + (active || "local"),
+    async (t) => {
+      const { cloud, board } = await fixture(t);
+      if (active)
+        cloud.config = { active, devices: { [active]: { deviceId: "test" } } };
+      const lease = board.lease();
+      const added = await board.addFiles(
+        {
+          stamp: "",
+          planningId: "daily",
+          files: [
+            {
+              name: "a.txt",
+              type: "text/plain",
+              bytes: Uint8Array.of(1, 2).buffer,
+            },
+          ],
+        },
+        lease,
+      );
+      const reads = [
+        t.mock.method(fs, "readFile"),
+        t.mock.method(require("node:fs"), "readFileSync"),
+      ];
+      const view = await board.load(lease);
+      await save(board, view, view.snapshot);
+      for (const read of reads)
+        assert.equal(
+          read.mock.calls.filter(
+            ({ arguments: [file] }) =>
+              path.basename(path.dirname(file)) === "files",
+          ).length,
+          0,
+        );
+      const original = await board.resource(
+        added.snapshot.resources[0].id,
+        lease,
+      );
+      assert.deepEqual([...original.bytes], [1, 2]);
+    },
+  );
+}

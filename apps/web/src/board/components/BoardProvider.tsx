@@ -28,6 +28,8 @@ interface BoardContextValue {
   setActivePlan: (planId: string) => void;
   addResources: (files: File[], planningId: string) => Promise<void>;
   reload: () => void;
+  viewState: Record<string, unknown>;
+  setViewField: (key: string, value: unknown) => void;
 }
 
 const BoardContext = createContext<BoardContextValue | null>(null);
@@ -45,6 +47,7 @@ export function BoardProvider({
   adapter: BoardAdapter;
   children: ReactNode;
 }) {
+  const [viewState, setViewState] = useState<Record<string, unknown>>({});
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -156,45 +159,57 @@ export function BoardProvider({
         throw Error(stateRef.current.message);
     };
     window.flushBoardDraft = flush;
-    const unsubscribe = adapter.subscribe?.(() => {
-      if (
-        pending.current ||
-        inflight.current ||
-        stateRef.current.phase === "error"
-      )
-        return;
-      void adapter
-        .load(
-          () =>
-            !pending.current &&
-            !inflight.current &&
-            stateRef.current.phase !== "error",
-        )
-        .then((data) => {
-          if (
-            !pending.current &&
-            !inflight.current &&
-            JSON.stringify(data) !== JSON.stringify(snapshotRef.current)
-          ) {
-            snapshotRef.current = data;
-            setSnapshot(data);
-          }
-        })
-        .catch(() => {});
-    });
     return () => {
       clearTimeout(saveTimer.current);
-      unsubscribe?.();
       delete window.flushBoardDraft;
     };
   }, [adapter, persist]);
 
+  useEffect(() => {
+    if (loading || loadError || !snapshotRef.current) return;
+    let active = true;
+    const unsubscribe = adapter.subscribe?.(async () => {
+      const sequence = saveSequence.current;
+      const canRefresh = () =>
+        active &&
+        sequence === saveSequence.current &&
+        !pending.current &&
+        !inflight.current &&
+        stateRef.current.phase !== "error";
+      if (!canRefresh()) return;
+      try {
+        const data = await adapter.load(canRefresh);
+        if (
+          canRefresh() &&
+          JSON.stringify(data) !== JSON.stringify(snapshotRef.current)
+        ) {
+          snapshotRef.current = data;
+          setSnapshot(data);
+        }
+      } catch {
+        // Keep the last usable view until the next refresh.
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [adapter, loading, loadError]);
+
   const addResources = async (files: File[], planningId: string) => {
     await window.flushBoardDraft?.();
     if (!adapter.addResources) throw Error("当前环境不支持保存文件");
-    const data = await adapter.addResources(files, planningId);
-    snapshotRef.current = data;
-    setSnapshot(data);
+    const sequence = ++saveSequence.current;
+    inflight.current++;
+    try {
+      const data = await adapter.addResources(files, planningId);
+      if (!pending.current && sequence === saveSequence.current) {
+        snapshotRef.current = data;
+        setSnapshot(data);
+      }
+    } finally {
+      inflight.current--;
+    }
   };
 
   const retrySave = useCallback(() => {
@@ -218,6 +233,9 @@ export function BoardProvider({
     if (!activePlan) return null;
     return {
       snapshot,
+      viewState,
+      setViewField: (key, value) =>
+        setViewState((state) => ({ ...state, [key]: value })),
       adapter,
       activePlan,
       saveState,
@@ -227,7 +245,16 @@ export function BoardProvider({
       addResources,
       reload: () => void load(),
     };
-  }, [snapshot, adapter, saveState, commit, retrySave, setActivePlan, load]);
+  }, [
+    snapshot,
+    viewState,
+    adapter,
+    saveState,
+    commit,
+    retrySave,
+    setActivePlan,
+    load,
+  ]);
 
   if (loading) {
     return (
@@ -273,4 +300,11 @@ export function useBoardDraft(key: string, initial = "") {
       if (draft.drafts) delete draft.drafts[key];
     }, "已结束本次编辑");
   return [value, setValue, clear] as const;
+}
+
+// Per-window selections survive view unmounts without entering synced drafts.
+export function useViewState<T>(key: string, initial: T) {
+  const { viewState, setViewField } = useBoard();
+  const value = (viewState[key] as T | undefined) ?? initial;
+  return [value, (next: T) => setViewField(key, next)] as const;
 }

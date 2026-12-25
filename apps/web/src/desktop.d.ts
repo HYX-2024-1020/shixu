@@ -141,6 +141,15 @@ interface Window {
         };
       } | null;
     }>;
+    store(
+      method: "readAttachment",
+      value: { hash: string },
+    ): Promise<Uint8Array | null>;
+    /** Results follow input order, including duplicates and missing originals. */
+    store(
+      method: "readAttachments",
+      hashes: readonly string[],
+    ): Promise<(Uint8Array | null)[]>;
     store(method: string, value?: unknown): Promise<any>;
     key(
       action: "read" | "save" | "remove",
@@ -173,6 +182,7 @@ interface DesktopUpdateStatus {
 
 interface BoardHost {
   invoke(action: string, value?: unknown): Promise<any>;
+  onWindowChanged?(listener: () => void): () => void;
   onChanged(listener: () => void): () => void;
   onSource?(listener: (packetId: string) => void): () => void;
 }

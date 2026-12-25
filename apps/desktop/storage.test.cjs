@@ -38,7 +38,7 @@ test("concurrent writes survive restart and shared originals outlive deletion", 
   assert.equal(rows.length, 1);
   assert.equal(rows[0].id, "two");
   assert.deepEqual(
-    [...new Uint8Array(rows[0].attachments[0].bytes)],
+    [...(await restarted.call("readAttachment", rows[0].attachments[0]))],
     [1, 2, 3],
   );
   assert.equal((await restarted.call("draft")).text, "草稿");
@@ -54,19 +54,19 @@ test("backup round trip validates originals and preserves current corrections", 
   await importBackup(restored, path.join(root, "backup.zip"));
   let rows = await restored.call("packets");
   assert.equal(rows.length, 1);
-  assert.equal(rows[0].attachments[0].bytes.byteLength, 3);
+  assert.equal(
+    (await restored.call("readAttachment", rows[0].attachments[0])).length,
+    3,
+  );
   rows[0].text = "人工修正";
   await restored.call("savePackets", rows);
   await importBackup(restored, path.join(root, "backup.zip"));
   assert.equal((await restored.call("packets"))[0].text, "人工修正");
   const hash = rows[0].attachments[0].hash;
   await fs.writeFile(restored.file("files/" + hash), Buffer.from("corrupted"));
-  await assert.rejects(restored.call("packets"), /校验失败/);
+  await assert.rejects(restored.call("readAttachment", { hash }), /校验失败/);
   await importBackup(restored, path.join(root, "backup.zip"));
-  assert.equal(
-    (await restored.call("packets"))[0].attachments[0].bytes.byteLength,
-    3,
-  );
+  assert.equal((await restored.call("readAttachment", { hash })).length, 3);
 });
 test("expired items/checkins and attachment references are purged without harming a shared original", async () => {
   const root = await fs.mkdtemp(
@@ -176,7 +176,12 @@ test("fresh restore retains deletion registries when an older backup is imported
   );
   assert.equal(rows.find((p) => p.id === "without-file").attachments.length, 0);
   assert.equal(
-    rows.find((p) => p.id === "live").attachments[0].bytes.byteLength,
+    (
+      await restored.call(
+        "readAttachment",
+        rows.find((p) => p.id === "live").attachments[0],
+      )
+    ).length,
     3,
   );
   assert.equal(
@@ -192,4 +197,42 @@ test("fresh restore retains deletion registries when an older backup is imported
   await active.call("savePackets", [removed]);
   await importBackup(active, path.join(root, "newer.zip"));
   assert.ok((await active.call("packets")).some((p) => p.id === "removed"));
+});
+
+test("packet lists skip originals and demand reads verify even same-size changes", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "shixu-lazy-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const store = new DesktopStore(root);
+  const [saved] = await store.call("savePackets", [packet("a")]);
+  const [{ hash }] = saved.attachments;
+  const missing = "0".repeat(64);
+  const read = t.mock.method(fs, "readFile");
+  const [row] = await store.packets();
+  assert.equal("bytes" in saved.attachments[0], false);
+  assert.equal("bytes" in row.attachments[0], false);
+  assert.equal(row.attachments[0].hasLocalOriginal, true);
+  await store.call("savePackets", [row]);
+  assert.equal(
+    read.mock.calls.filter(
+      ({ arguments: [file] }) => path.dirname(file) === store.file("files"),
+    ).length,
+    0,
+  );
+  assert.deepEqual(await store.call("readAttachments", [hash, missing, hash]), [
+    Buffer.from([1, 2, 3]),
+    null,
+    Buffer.from([1, 2, 3]),
+  ]);
+  await assert.rejects(
+    store.call("readAttachment", { hash: "../" + hash }),
+    /哈希/,
+  );
+  await fs.writeFile(store.file("files/" + hash), Buffer.from([3, 2, 1]));
+  await assert.rejects(store.call("readAttachment", { hash }), /校验失败/);
+  await fs.unlink(store.file("files/" + hash));
+  assert.equal(await store.call("readAttachment", { hash }), null);
+  assert.equal(
+    (await store.packets())[0].attachments[0].hasLocalOriginal,
+    false,
+  );
 });

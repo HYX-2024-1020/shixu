@@ -204,7 +204,7 @@ class BoardWindow {
         this.win.show();
         this.win.focus();
       } else this.win.showInactive();
-      this.broadcast();
+      this.broadcast("board-window-changed");
       return;
     }
     const bounds = this.boundsForMode();
@@ -249,13 +249,13 @@ class BoardWindow {
       this.apply();
       if (activate) this.win.show();
       else this.win.showInactive();
-      this.broadcast();
+      this.broadcast("board-window-changed");
     });
     await this.win.loadURL("shixu://app/?board=1");
   }
-  broadcast() {
+  broadcast(channel = "board-changed") {
     for (const w of [this.mainWindow(), this.win])
-      if (w && !w.isDestroyed()) w.webContents.send("board-changed");
+      if (w && !w.isDestroyed()) w.webContents.send(channel);
   }
   configure(value) {
     if (
@@ -296,7 +296,7 @@ class BoardWindow {
     }
     this.apply();
     this.save();
-    this.broadcast();
+    this.broadcast("board-window-changed");
     return this.settings;
   }
   resizeWindow(action, edge) {

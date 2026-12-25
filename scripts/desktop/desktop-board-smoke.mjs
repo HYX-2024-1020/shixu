@@ -235,6 +235,7 @@ try {
       await win.getByLabel("展开小条").click();
     }
     await win.getByTestId(target).waitFor();
+    assert.equal(await win.locator(".sx-board-content > div").count(), 1);
     if (mode === "strip") await win.waitForFunction(() => innerHeight > 100);
     await app.evaluate(({ BrowserWindow }) => {
       const float = BrowserWindow.getAllWindows().find(

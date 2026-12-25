@@ -2238,3 +2238,31 @@ button:hover:not(:disabled) {
 .view-switch[hidden] {
   display: none;
 }
+
+.bucket-app .mobile-card-sort {
+  display: none;
+}
+@media (any-pointer: coarse) {
+  /* Only the handle captures touch. A paused swipe on the body still scrolls. */
+  .bucket-app[data-browser] .result-card {
+    touch-action: pan-y pinch-zoom;
+  }
+  .bucket-app .mobile-card-sort {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 44px;
+    min-height: 44px;
+    flex-shrink: 0;
+    padding: 4px;
+    background: transparent;
+    color: #595644;
+    border: 1px solid #d4cba8;
+    border-radius: 6px;
+    touch-action: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    cursor: grab;
+  }
+}

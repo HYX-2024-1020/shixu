@@ -1,4 +1,3 @@
-import { serviceRequest, type Health } from "./service";
 export const KNOWN_MODELS = ["deepseek-flash", "deepseek-v4-pro"];
 export const modelLabel = (id: string) =>
   ({
@@ -20,22 +19,8 @@ async function direct(path: string, key: string) {
     );
   return r.json();
 }
-export async function getModels(
-  key: string,
-  health: Health | null,
-): Promise<string[]> {
-  const data = health
-    ? await serviceRequest(
-        "models",
-        key.trim()
-          ? {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ apiKey: key.trim() }),
-            }
-          : {},
-      )
-    : await direct("models", key);
+export async function getModels(key: string): Promise<string[]> {
+  const data = await direct("models", key);
   const ids = Array.isArray(data.data)
     ? data.data
         .map((m: { id: unknown }) => m?.id)
@@ -51,13 +36,8 @@ export interface Balance {
   currency: string;
   total: string;
 }
-export async function getBalance(
-  key: string,
-  health: Health | null,
-): Promise<Balance[]> {
-  const data = health
-    ? await serviceRequest("balance")
-    : await direct("user/balance", key);
+export async function getBalance(key: string): Promise<Balance[]> {
+  const data = await direct("user/balance", key);
   const rows = Array.isArray(data.balance_infos)
     ? data.balance_infos
         .filter(

@@ -135,8 +135,14 @@ try {
   assert.equal(
     await page.evaluate(
       async () =>
-        (await window.desktop.store("packets")).find((p) => p.id === "old-a")
-          .attachments[0].bytes.byteLength,
+        (
+          await window.desktop.store(
+            "readAttachment",
+            (await window.desktop.store("packets")).find(
+              (p) => p.id === "old-a",
+            ).attachments[0],
+          )
+        ).byteLength,
     ),
     3,
   );

@@ -1,3 +1,9 @@
+## 2026-12-26 桌面元数据/原件分离、统一租约与 Web 主应用止血提速
+
+- **Windows / macOS 桌面端与看板**：`DesktopStore`、`CloudWorkspace` 与 `BoardService` 默认 `packets()` 与 `savePackets()` 改为纯元数据（附件二进制读取量降至 **0 B**），新增带 SHA-256 完整性校验的按需读取接口 `readAttachment` / `readAttachments`；普通 `store` IPC 接入与看板一致的 `workspace + identityGeneration` 租约（修复 P1-08 桌面侧）；看板 `BoardApp` 改为仅挂载当前活跃视图并收敛焦点/可见性轮询，完整保留 Windows/macOS 双平台行为与浮窗记忆。
+- **Web 主应用**：修复 `Results.tsx` 编辑表单 `key={JSON.stringify([item, meta])}` 致后台同步丢草稿问题（P1-06）；下线 `admin-test/` 入口与 v1 个人服务 4s 轮询（**保留纯浏览器直填 DeepSeek Key 模式、本地 ZIP 导出及移动端正文滚动/手柄排序**）；拆离 `CaptureComposer.tsx`、稳定 `memo(Results)` props 并缓存投影计算、合并小组拖拽为单次 `saveMany`、收敛多路 `focus` 监听，并接入桌面端 `readAttachmentBlob` 按需加载原件。
+- **微信小程序与服务端**：保持既有同步协议与生成产物不变，本轮无小程序或服务端运行期改动。
+
 ## 2026-12-26 服务端高危止血、SQL 批量化与去商业核账瘦身
 
 - **服务端与独立管理台**：下线 v1 个人服务（`apps/server/index.mjs`）与历史演练脚手架 `scripts/stage-a/`；修复超 100 账号清理预览与全量执行不一致（P0-02）、账本跨账号同任务 ID 在途冲突（P1-01）、任务 `finally` 控制器泄露（P1-04）、运行时部分初始化泄露（P1-05）、管理台写前会话复核（P1-08）与活动告警独立计数（P2-12）；优化 `SyncStore.pull()` 与 `OriginalStore.list()` 热路径批量查询；按个人自用定位移除双库全量哈希防回滚（`TenantSafety`/`AccountSafety`/`RootSafety`/`WindowSafety`）以及 `UNKNOWN_COST`、`VERIFIED_PRICE_EXPIRED` 与两步平台承担锁死官僚，改为轻量用量统计 + 非阻塞异常日志 + 可配日/月预算与单任务调用熔断，并同步精简管理台对应商业核账界面。

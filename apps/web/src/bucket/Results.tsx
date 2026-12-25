@@ -1,3 +1,4 @@
+import { subscribeRefresh } from "./refresh";
 import { allPackets } from "./store";
 import { undoCardMerge, mergeCardDeletion } from "./card-merge";
 import { worldLayout, layoutPacket } from "./world-layout";
@@ -5,7 +6,6 @@ import { defaultCard } from "./default-card";
 import { errorMessage } from "./error-message";
 import CardFiles from "./CardFiles";
 import { sourceLocation } from "../../../../packages/shared/reading-view.mjs";
-import { ADMIN_TEST } from "./edition";
 import {
   absoluteItem,
   setDeadline,
@@ -139,7 +139,7 @@ function Results({
 }: {
   skin: Skin;
   compact?: boolean;
-  reorder: (ids: string[]) => Promise<void>;
+  reorder: (ids: string[], groupId?: string) => Promise<void>;
   onRecords: () => void;
   onTasks?: () => void;
   onRefresh?: () => Promise<void>;
@@ -169,10 +169,8 @@ function Results({
   const [selectedCards, setSelectedCards] = useState<string[]>([]);
   const [mergeBusy, setMergeBusy] = useState(false);
   const mergeLock = useRef(false);
-  async function cardOperation(
-    kind: "undo",
-    targets: { packetId: string; itemId: string }[],
-    title = "",
+  async function restoreMergedCard(
+    target: { packetId: string; itemId: string },
     preserveEdited = false,
   ) {
     if (mergeLock.current) return;
@@ -185,12 +183,14 @@ function Results({
         : null;
       if (cloudState?.base) {
         await window.desktop!.cloud("cardOperation", {
-          kind,
-          targets: targets.map((t) => ({
-            ...t,
-            baseVersion: current.find((p) => p.id === t.packetId)?.syncVersion,
-          })),
-          title,
+          kind: "undo",
+          targets: [
+            {
+              ...target,
+              baseVersion: current.find((p) => p.id === target.packetId)
+                ?.syncVersion,
+            },
+          ],
           itemId: crypto.randomUUID(),
           preserveEdited,
         });
@@ -198,18 +198,15 @@ function Results({
         window.dispatchEvent(new Event("focus"));
       } else {
         if (!saveMany) throw Error("当前入口暂不支持批量保存");
-        await saveMany(
-          undoCardMerge(current, targets[0], preserveEdited),
-        );
+        await saveMany(undoCardMerge(current, target, preserveEdited));
       }
-      setSelectedCards([]);
       notify("已恢复历史合并的源卡，原内容保留");
     } finally {
       mergeLock.current = false;
       setMergeBusy(false);
     }
   }
-  const layout = worldLayout(packets);
+  const layout = useMemo(() => worldLayout(packets), [packets]);
   const [activeGroup, setActiveGroup] = useState("");
   const [legacyGroup, setLegacyGroup] = useState("");
   const [newGroup, setNewGroup] = useState("");
@@ -264,15 +261,7 @@ function Results({
     setStarOnly(false);
     onFocusConsumed();
   }, [focusPacket, onFocusConsumed]);
-  useEffect(() => {
-    const tick = () => setDay(localDate());
-    const timer = setInterval(tick, 30000);
-    window.addEventListener("focus", tick);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", tick);
-    };
-  }, []);
+  useEffect(() => subscribeRefresh(30000, () => setDay(localDate())), []);
   useEffect(() => {
     setShowHistory(false);
   }, [selected]);
@@ -395,64 +384,98 @@ function Results({
   const automaticGroups = useMemo(() => buildGroups(packets), [packets]);
   const sourceSearch = useMemo(() => buildSourceSearch(packets), [packets]);
   const searchTerm = query.toLowerCase();
-  const rows = buildResultRows(packets, automaticGroups);
-  const scoped = rows.filter(
-    (r) =>
-      !r.meta.purgedAt &&
-      !r.meta.mergedInto &&
-      (scope === "trash"
-        ? !!r.deleted
-        : !r.deleted && (scope === "done" ? r.done : !r.done)),
+  const rows = useMemo(
+    () => buildResultRows(packets, automaticGroups),
+    [packets, automaticGroups],
   );
-  const kinds = [...new Set(scoped.map((r) => r.item.kind))];
-  scoped.sort((a, b) =>
-    compareItems(
-      rankingFields(a, activeGroup),
-      rankingFields(b, activeGroup),
-      sort,
-      day,
-    ),
-  );
-  const filtered = scoped.filter(
-    (r) =>
-      (kind === "all" || r.item.kind === kind) &&
-      (!activeGroup || r.meta.groupIds?.includes(activeGroup)) &&
-      (!legacyGroup || r.meta.group === legacyGroup) &&
-      (!onlyPacket || r.p.id === onlyPacket) &&
-      (!starOnly || r.meta.starred) &&
-      (`${r.item.title} ${r.item.summary} ${r.item.facts.join(" ")} ${r.meta.additions?.map((a) => a.text).join(" ") || ""}`
-        .toLowerCase()
-        .includes(searchTerm) ||
-        sourceSearch.get(r.p.id)?.includes(searchTerm)) &&
-      (dateFilter === "all" ||
-        (r.item.due &&
-          (dateFilter === "today"
-            ? r.item.due.date === day
-            : dateFilter === "overdue"
-              ? r.item.due.date < day
-              : r.item.due.date >= day &&
-                Date.parse(r.item.due.date) - Date.parse(day) < 7 * 86400000))),
-  );
-  if (dragOrder) {
-    const positions = new Map(dragOrder.map((id, index) => [id, index]));
-    filtered.sort(
-      (a, b) => (positions.get(a.id) ?? 1e9) - (positions.get(b.id) ?? 1e9),
+  const { scoped, kinds, legacyGroups } = useMemo(() => {
+    const scoped = rows.filter(
+      (r) =>
+        !r.meta.purgedAt &&
+        !r.meta.mergedInto &&
+        (scope === "trash"
+          ? !!r.deleted
+          : !r.deleted && (scope === "done" ? r.done : !r.done)),
     );
-  }
-  const legacyGroups = [
-    ...new Set(
-      scoped
-        .filter((r) => r.meta.groupIds === undefined)
-        .map((r) => r.meta.group?.trim())
-        .filter((name): name is string => !!name),
-    ),
-  ].filter((name) => !layout.groups.some((g) => g.name === name));
-  const matchCount = filtered.length;
-  filtered.splice(limit);
-  const groups = [...new Set(filtered.map((r) => r.meta.group?.trim() || ""))];
-  const draggable = filtered.filter(
-    (r) => r.meta.defaultDecision !== "pending",
+    const kinds = [...new Set(scoped.map((r) => r.item.kind))];
+    scoped.sort((a, b) =>
+      compareItems(
+        rankingFields(a, activeGroup),
+        rankingFields(b, activeGroup),
+        sort,
+        day,
+      ),
+    );
+    const legacyGroups = [
+      ...new Set(
+        scoped
+          .filter((r) => r.meta.groupIds === undefined)
+          .map((r) => r.meta.group?.trim())
+          .filter((name): name is string => !!name),
+      ),
+    ].filter((name) => !layout.groups.some((g) => g.name === name));
+    return { scoped, kinds, legacyGroups };
+  }, [rows, scope, activeGroup, sort, day, layout]);
+  const matches = useMemo(
+    () =>
+      scoped.filter(
+        (r) =>
+          (kind === "all" || r.item.kind === kind) &&
+          (!activeGroup || r.meta.groupIds?.includes(activeGroup)) &&
+          (!legacyGroup || r.meta.group === legacyGroup) &&
+          (!onlyPacket || r.p.id === onlyPacket) &&
+          (!starOnly || r.meta.starred) &&
+          (!searchTerm ||
+            `${r.item.title} ${r.item.summary} ${r.item.facts.join(" ")} ${r.meta.additions?.map((a) => a.text).join(" ") || ""}`
+              .toLowerCase()
+              .includes(searchTerm) ||
+            sourceSearch.get(r.p.id)?.includes(searchTerm)) &&
+          (dateFilter === "all" ||
+            (r.item.due &&
+              (dateFilter === "today"
+                ? r.item.due.date === day
+                : dateFilter === "overdue"
+                  ? r.item.due.date < day
+                  : r.item.due.date >= day &&
+                    Date.parse(r.item.due.date) - Date.parse(day) <
+                      7 * 86400000))),
+      ),
+    [
+      scoped,
+      kind,
+      activeGroup,
+      legacyGroup,
+      onlyPacket,
+      starOnly,
+      searchTerm,
+      sourceSearch,
+      dateFilter,
+      day,
+    ],
   );
+  const matchCount = matches.length;
+  const { filtered, groups, byGroup, draggable } = useMemo(() => {
+    const filtered = matches.slice(0, limit);
+    if (dragOrder) {
+      const positions = new Map(dragOrder.map((id, index) => [id, index]));
+      filtered.sort(
+        (a, b) => (positions.get(a.id) ?? 1e9) - (positions.get(b.id) ?? 1e9),
+      );
+    }
+    const byGroup = new Map<string, typeof filtered>();
+    for (const row of filtered) {
+      const key = row.meta.group?.trim() || "";
+      const members = byGroup.get(key);
+      if (members) members.push(row);
+      else byGroup.set(key, [row]);
+    }
+    return {
+      filtered,
+      groups: [...byGroup.keys()],
+      byGroup,
+      draggable: filtered.filter((r) => r.meta.defaultDecision !== "pending"),
+    };
+  }, [matches, dragOrder, limit]);
   const drag = useCardDrag(motionRoot, {
     ids: draggable.map((r) => r.id),
     enabled:
@@ -466,35 +489,16 @@ function Results({
       : undefined,
     onPreview: setDragOrder,
     onCommit: async (ids) => {
-      if (activeGroup) {
-        const complete = mergeCardOrder(
-          scoped
-            .filter((r) => r.meta.groupIds?.includes(activeGroup))
-            .map((r) => r.id),
-          draggable.map((r) => r.id),
-          ids,
-        );
-        for (const [order, id] of complete.entries()) {
-          const row = rows.find((r) => r.id === id);
-          if (
-            row &&
-            !(await update(row.p, id, {
-              groupOrder: { ...row.meta.groupOrder, [activeGroup]: order },
-            }))
-          )
-            throw Error("小组顺序未全部保存，请刷新后重试");
-        }
-        setSort("custom");
-        return;
-      }
       const full = mergeCardOrder(
-        scoped.map((r) => r.id),
+        scoped
+          .filter((r) => !activeGroup || r.meta.groupIds?.includes(activeGroup))
+          .map((r) => r.id),
         draggable.map((r) => r.id),
         ids,
       );
       const commit = mutationTail.current
         .catch(() => {})
-        .then(() => reorder(full));
+        .then(() => reorder(full, activeGroup));
       mutationTail.current = commit;
       await commit;
       setSort("custom");
@@ -900,27 +904,28 @@ function Results({
             : "这里暂时没有内容。试试调整筛选，或往投递桶放一些材料。"}
         </div>
       )}
-      {conflictPacket && window.desktop && <AccountConnection conflictPacket={conflictPacket} canSwitch={() => false} onClose={() => { setConflictPacket(""); window.dispatchEvent(new Event("focus")); }} notify={notify} />}
+      {conflictPacket && window.desktop && (
+        <AccountConnection
+          conflictPacket={conflictPacket}
+          canSwitch={() => false}
+          onClose={() => {
+            setConflictPacket("");
+            window.dispatchEvent(new Event("focus"));
+          }}
+          notify={notify}
+        />
+      )}
       {(grouped ? groups : [""]).map((group) => (
         <section className="result-group" key={group}>
           {grouped && group && (
             <header className="collection-heading">
-              {group}{" "}
-              <small>
-                {
-                  filtered.filter((r) => (r.meta.group?.trim() || "") === group)
-                    .length
-                }{" "}
-                项
-              </small>
+              {group} <small>{byGroup.get(group)?.length} 项 项</small>
             </header>
           )}
           {grouped && group && (
             <button
               onClick={async () => {
-                const members = filtered.filter(
-                  (r) => (r.meta.group?.trim() || "") === group,
-                );
+                const members = byGroup.get(group)!;
                 const changes = removeGroupLinks(
                   packets,
                   members.map((r) =>
@@ -946,9 +951,8 @@ function Results({
             </button>
           )}
           <div className="result-grid">
-            {filtered
-              .filter((r) => !grouped || (r.meta.group?.trim() || "") === group)
-              .map(({ p, item, index, id, meta, deleted, done }) => (
+            {(grouped ? byGroup.get(group)! : filtered).map(
+              ({ p, item, index, id, meta, deleted, done }) => (
                 <article
                   className={
                     "result-card kind-" +
@@ -962,17 +966,20 @@ function Results({
                   onDragStart={(event) => event.preventDefault()}
                 >
                   <div className="card-topline">
-                    {ADMIN_TEST && (
-                      <button
-                        type="button"
-                        className="mobile-card-sort"
-                        data-card-drag-handle
-                        aria-label={"长按拖动排序：" + item.title}
-                        title="长按这里拖动排序"
-                      >
-                        <GripVertical size={20} />
-                      </button>
-                    )}
+                    {!window.desktop &&
+                      !compact &&
+                      scope !== "trash" &&
+                      meta.defaultDecision !== "pending" && (
+                        <button
+                          type="button"
+                          className="mobile-card-sort"
+                          data-card-drag-handle
+                          aria-label={"长按拖动排序：" + item.title}
+                          title="长按这里拖动排序"
+                        >
+                          <GripVertical size={20} />
+                        </button>
+                      )}
                     <button
                       hidden={meta.defaultDecision === "pending"}
                       className={
@@ -1068,7 +1075,11 @@ function Results({
                       </p>
                     )}
                   </div>
-                  {p.syncConflict && window.desktop && <button onClick={() => setConflictPacket(p.id)}>处理此卡同步冲突</button>}
+                  {p.syncConflict && window.desktop && (
+                    <button onClick={() => setConflictPacket(p.id)}>
+                      处理此卡同步冲突
+                    </button>
+                  )}
                   {meta.defaultDecision === "pending" && !deleted && (
                     <section
                       className="default-card-decision"
@@ -1165,7 +1176,8 @@ function Results({
                               }
                             } catch (e) {
                               notify(errorMessage(e));
-                              if (/冲突/.test(errorMessage(e))) setConflictPacket(p.id);
+                              if (/冲突/.test(errorMessage(e)))
+                                setConflictPacket(p.id);
                             } finally {
                               adoptionLock.current.delete(id);
                               setAdopting("");
@@ -1187,7 +1199,7 @@ function Results({
                     !deleted &&
                     !meta.mergedCard &&
                     meta.defaultDecision !== "pending" && (
-                      <label className="merge-select">
+                      <label className="group-select">
                         <input
                           type="checkbox"
                           aria-label={"选择卡片 " + item.title}
@@ -1252,9 +1264,10 @@ function Results({
                         disabled={mergeBusy}
                         onClick={async () => {
                           try {
-                            await cardOperation("undo", [
-                              { packetId: p.id, itemId: id },
-                            ]);
+                            await restoreMergedCard({
+                              packetId: p.id,
+                              itemId: id,
+                            });
                           } catch (e) {
                             const text = (e as Error).message;
                             if (
@@ -1264,10 +1277,8 @@ function Results({
                               )
                             )
                               try {
-                                await cardOperation(
-                                  "undo",
-                                  [{ packetId: p.id, itemId: id }],
-                                  "",
+                                await restoreMergedCard(
+                                  { packetId: p.id, itemId: id },
                                   true,
                                 );
                               } catch (error) {
@@ -1428,631 +1439,429 @@ function Results({
                       </div>
                     </details>
                   </div>
-                  {selected === id && (
-                    <ItemDialog onClose={() => setSelected("")}>
-                      {p.status !== "ready" && (
-                        <p>
-                          {meta.defaultDecision === "pending"
-                            ? "尚未完成AI整理，请先在卡片上选择保留、删除或重试；原样材料仍可查看。"
-                            : "正在补充读取，本次事项暂不可修改；你可以继续投递或查看其他事项。"}
-                        </p>
-                      )}
-                      <fieldset
-                        className={"result-body kind-" + item.kind}
-                        disabled={p.status !== "ready"}
-                      >
-                        <div className="result-heading">
-                          <span>{categories[item.kind]}</span>
-                          <h2>{cardCopy(item).title}</h2>
-                          {meta.pinned && <b>置顶</b>}
-                          {meta.starred && <b>★</b>}
-                        </div>
-                        {!deleted && (
-                          <section className="item-editor" hidden={!editing}>
-                            <h3>编辑内容与分组</h3>
-                            <form
-                              key={JSON.stringify([item, meta])}
-                              onSubmit={async (e) => {
-                                e.preventDefault();
-                                const data = new FormData(e.currentTarget),
-                                  date = String(data.get("date") || "");
-                                let parsedDue = null;
-                                try {
-                                  parsedDue = date
-                                    ? parseDeadline(
-                                        date,
-                                        localDate(),
-                                        String(data.get("time") || ""),
-                                      )
-                                    : null;
-                                } catch (error) {
-                                  notify((error as Error).message);
-                                  return;
-                                }
-                                const items = [...p.result!.items];
-                                items[index] = {
-                                  ...item,
-                                  title: String(data.get("title")).trim(),
-                                  kind: String(data.get("kind")) as BucketKind,
-                                  due: parsedDue,
-                                };
-                                items[index] = {
-                                  ...items[index],
-                                  summary: String(data.get("summary") || ""),
-                                  facts: String(data.get("facts") || "")
-                                    .split("\n")
-                                    .map((s) => s.trim())
-                                    .filter(Boolean),
-                                  uncertainties: String(
-                                    data.get("uncertainties") || "",
-                                  )
-                                    .split("\n")
-                                    .filter(Boolean),
-                                };
-                                items[index] = setDeadline(
-                                  {
-                                    ...absoluteItem(items[index], localDate()),
-                                    due: item.due,
-                                  },
-                                  items[index].due,
-                                  p.captureDate,
-                                );
-                                const edits = [
-                                  ["标题", item.title, items[index].title],
-                                  ["分类", item.kind, items[index].kind],
-                                  [
-                                    "日期",
-                                    item.due?.date || "",
-                                    items[index].due?.date || "",
-                                  ],
-                                  ["总结", item.summary, items[index].summary],
-                                ]
-                                  .filter(
-                                    ([, before, after]) => before !== after,
-                                  )
-                                  .map(([field, before, after]) => ({
-                                    at: new Date().toISOString(),
-                                    field,
-                                    before,
-                                    after,
-                                    source: "人工确认",
-                                  }));
-                                await save({
-                                  ...p,
-                                  result: { ...p.result!, items },
-                                  itemState: {
-                                    ...p.itemState,
-                                    [id]: {
-                                      ...meta,
-                                      corrected: true,
-                                      history: [
-                                        ...(meta.history || []),
-                                        ...edits,
-                                      ],
-                                      importance: Number(
-                                        data.get("importance"),
-                                      ),
-                                      group: String(data.get("group") || ""),
-                                      order: Number(data.get("order")),
-                                    },
-                                  },
-                                });
-                                notify("修改已保存，原始来源保留");
-                                setEditing(false);
-                              }}
-                            >
-                              <label>
-                                标题
-                                <input
-                                  name="title"
-                                  required
-                                  maxLength={150}
-                                  defaultValue={item.title}
-                                />
-                              </label>
-                              <label>
-                                总结
-                                <textarea
-                                  name="summary"
-                                  aria-label="总结"
-                                  defaultValue={item.summary}
-                                />
-                              </label>
-                              <label>
-                                关键要求（每行一项）
-                                <textarea
-                                  name="facts"
-                                  aria-label="关键要求（每行一项）"
-                                  defaultValue={item.facts.join("\n")}
-                                />
-                              </label>
-                              <label>
-                                备注（每行一项）
-                                <textarea
-                                  name="uncertainties"
-                                  aria-label="备注（每行一项）"
-                                  defaultValue={item.uncertainties.join("\n")}
-                                />
-                              </label>
-                              <label>
-                                分类
-                                <select name="kind" defaultValue={item.kind}>
-                                  {Object.entries(categories).map(([k, v]) => (
-                                    <option key={k} value={k}>
-                                      {v}
-                                    </option>
-                                  ))}
-                                </select>
-                              </label>
-                              <label>
-                                日期
-                                <input
-                                  type="text"
-                                  name="date"
-                                  placeholder="26号 / 26-28 / 明天14:00到16:00"
-                                  defaultValue={
-                                    item.due?.startDate
-                                      ? deadlineLabel(item.due).replace(
-                                          " → ",
-                                          " 至 ",
-                                        )
-                                      : item.due?.date
-                                  }
-                                />
-                              </label>
-                              <label>
-                                时间
-                                <input
-                                  type="time"
-                                  name="time"
-                                  defaultValue={
-                                    item.due?.startDate ? "" : item.due?.time
-                                  }
-                                />
-                              </label>
-                              <label>
-                                重要程度
-                                <select
-                                  name="importance"
-                                  defaultValue={
-                                    meta.importance ?? item.importance ?? 1
-                                  }
-                                >
-                                  <option value="0">低</option>
-                                  <option value="1">普通</option>
-                                  <option value="2">高</option>
-                                </select>
-                              </label>
-                              <label>
-                                课程 / 项目
-                                <input
-                                  name="group"
-                                  defaultValue={meta.group}
-                                  list="project-groups"
-                                />
-                              </label>
-                              <label>
-                                自定义位置
-                                <input
-                                  name="order"
-                                  type="number"
-                                  defaultValue={meta.order ?? index}
-                                />
-                              </label>
-                              <button type="submit">保存修改</button>
-                            </form>
-                          </section>
-                        )}
-                        <div hidden={editing}>
-                          {item.due && (
-                            <p
-                              className={
-                                item.due.date < day && !done
-                                  ? "is-overdue"
-                                  : "result-date"
-                              }
-                            >
-                              {item.kind === "event" ? "发生时间" : "截止"}：
-                              {deadlineLabel(item.due)}{" "}
-                              {item.due.date < day
-                                ? item.kind === "event"
-                                  ? "· 已结束"
-                                  : !done
-                                    ? "· 已逾期"
-                                    : ""
-                                : item.due.date === day
-                                  ? "· 今天"
-                                  : ""}
-                            </p>
-                          )}
-                          <p>
-                            <LinkText text={item.summary} />
-                          </p>
-                          <DeliverySources
-                            packet={p}
-                            save={save}
-                            notify={notify}
-                          />
-                          {!deleted && (
-                            <ItemChat
-                              meta={meta}
-                              applyProposals={
-                                onApplyProposals
-                                  ? () => onApplyProposals(p.id, id)
-                                  : undefined
-                              }
-                              send={async (text, options) => {
-                                const next = await onChat(
-                                  p.id,
-                                  id,
-                                  text,
-                                  options,
-                                );
-                                setKind("all");
-                                setDateFilter("all");
-                                setStarOnly(false);
-                                setScope(
-                                  next.status === "done" ? "done" : "active",
-                                );
-                              }}
-                            />
-                          )}
-                          {meta.origin && (
-                            <p>此行动由你采纳 AI 建议生成，属于自选行动。</p>
-                          )}
-                          <details
-                            className="item-metadata"
-                            hidden={!showHistory}
-                            open={showHistory}
-                          >
-                            <summary>事项信息与修改记录</summary>
-                            <small>
-                              重要程度：
-                              {
-                                ["低", "普通", "高"][
-                                  meta.importance ?? item.importance ?? 1
-                                ]
-                              }{" "}
-                              ·{" "}
-                              {meta.importance !== undefined
-                                ? "人工确认"
-                                : item.importanceReason || "AI 未提供明确依据"}
-                            </small>
-                            {meta.corrected && (
-                              <small>已人工修正，重试不会覆盖此结果</small>
-                            )}
-                            {item.kind === "habit" && (
-                              <p>
-                                {meta.checkins?.includes(day)
-                                  ? "今日已打卡"
-                                  : "今日待打卡"}{" "}
-                                · 累计 {new Set(meta.checkins || []).size} 天
-                              </p>
-                            )}
-                            {item.kind !== "habit" && meta.completedAt && (
-                              <p>
-                                <small>
-                                  完成 / 归档于{" "}
-                                  {new Date(meta.completedAt).toLocaleString()}
-                                </small>
-                              </p>
-                            )}
-                            {!!meta.history?.length && (
-                              <details>
-                                <summary>修改与补充记录</summary>
-                                {meta.history.map((change, i) => (
-                                  <div key={i}>
-                                    <p>
-                                      {new Date(change.at).toLocaleString()} ·{" "}
-                                      {change.field} · {change.source}
-                                    </p>
-                                    <p>修改前：{change.before || "未设置"}</p>
-                                    <p>修改后：{change.after || "未设置"}</p>
-                                  </div>
-                                ))}
-                              </details>
-                            )}
-                          </details>
-                          {deleted ? (
-                            <div className="result-actions">
-                              <span>
-                                剩余{" "}
-                                {Math.max(
-                                  0,
-                                  30 -
-                                    Math.floor(
-                                      (Date.now() - Date.parse(deleted)) /
-                                        86400000,
-                                    ),
-                                )}{" "}
-                                天
-                              </span>
-                              <button
-                                onClick={async () => {
-                                  if (p.deletedAt) {
-                                    await save({ ...p, deletedAt: undefined });
-                                    notify("已恢复整次投递及其分组");
-                                  } else
-                                    await update(p, id, {
-                                      deletedAt: "",
-                                    });
-                                }}
-                              >
-                                恢复{p.deletedAt ? "整次投递" : "事项"}
-                              </button>
-                              {!p.deletedAt && (
-                                <button
-                                  onClick={async () => {
-                                    if (
-                                      !confirm(
-                                        "永久删除此事项及打卡记录？原始投递与其他事项仍保留。",
-                                      )
-                                    )
-                                      return;
-                                    const items = [...p.result!.items];
-                                    items[index] = {
-                                      kind: "other",
-                                      title: "已永久删除",
-                                      summary: "",
-                                      facts: [],
-                                      nextSteps: [],
-                                      uncertainties: [],
-                                      evidence: [],
-                                      sourceIds: [],
-                                      due: null,
-                                    };
-                                    await save({
-                                      ...p,
-                                      result: { ...p.result!, items },
-                                      itemState: {
-                                        ...p.itemState,
-                                        [id]: {
-                                          purgedAt: new Date().toISOString(),
-                                        },
-                                      },
-                                    });
-                                  }}
-                                >
-                                  永久删除此事项
-                                </button>
-                              )}
-                              <button
-                                onClick={() => {
-                                  if (
-                                    confirm(
-                                      "永久删除整次投递及其中所有事项？此操作无法恢复。",
-                                    )
-                                  )
-                                    void purge(p.id);
-                                }}
-                              >
-                                永久删除整次投递
-                              </button>
-                            </div>
-                          ) : null}
-                          <section
-                            className="item-requirements"
-                            aria-label="原文要求、建议与来源"
-                          >
-                            <h3>要做什么</h3>
-                            <ul>
-                              {item.facts.map((f, i) => (
-                                <li key={i}>
-                                  <LinkText text={f} />
-                                </li>
-                              ))}
-                            </ul>
-                            <h3>原文依据</h3>
-                            {item.evidence.map((e, i) => (
-                              <blockquote key={i}>
-                                <small>
-                                  {sourceLocation(
-                                    p.readingCoverage,
-                                    e.sourceId,
-                                  ) ||
-                                    p.sources.find((s) => s.id === e.sourceId)
-                                      ?.name}
-                                  {e.sourceId === "input"
-                                    ? " · 输入原文"
-                                    : p.sources
-                                          .find((s) => s.id === e.sourceId)
-                                          ?.text.startsWith("[图像识别转写") ||
-                                        p.sources
-                                          .find((s) => s.id === e.sourceId)
-                                          ?.originalText?.startsWith(
-                                            "[图像识别转写",
-                                          )
-                                      ? " · 图像识别转写（需对照原图）"
-                                      : " · 文件提取文字"}
-                                </small>
-                                <p>
-                                  <LinkText text={e.quote} />
-                                </p>
-                              </blockquote>
-                            ))}
-                            {!!item.nextSteps.length && (
-                              <>
-                                <h3>AI 建议（可选）</h3>
-                                <ul>
-                                  {item.nextSteps.map((f, i) => (
-                                    <li key={i}>
-                                      <LinkText text={f} />
-                                      {!deleted && (
-                                        <button
-                                          disabled={
-                                            adopting === p.id ||
-                                            Object.values(
-                                              p.itemState || {},
-                                            ).some(
-                                              (m) =>
-                                                m.origin ===
-                                                `${id}:suggestion:${i}`,
-                                            )
-                                          }
-                                          onClick={async () => {
-                                            const origin = `${id}:suggestion:${i}`;
-                                            if (adoptionLock.current.has(p.id))
-                                              return;
-                                            if (
-                                              Object.values(
-                                                p.itemState || {},
-                                              ).some((m) => m.origin === origin)
-                                            )
-                                              return notify("这条建议已采纳");
-                                            adoptionLock.current.add(p.id);
-                                            setAdopting(p.id);
-                                            setAdoptionError("");
-                                            const nextId = crypto.randomUUID();
-                                            try {
-                                              await save({
-                                                ...p,
-                                                itemIds: [
-                                                  ...(p.itemIds ||
-                                                    p.result!.items.map(
-                                                      (_, i) => `${p.id}:${i}`,
-                                                    )),
-                                                  nextId,
-                                                ],
-                                                result: {
-                                                  ...p.result!,
-                                                  items: [
-                                                    ...p.result!.items,
-                                                    {
-                                                      ...item,
-                                                      kind: "task",
-                                                      title: f.slice(0, 150),
-                                                      summary:
-                                                        "你采纳的 AI 建议：" +
-                                                        f,
-                                                      facts: [],
-                                                      nextSteps: [],
-                                                      due: null,
-                                                    },
-                                                  ],
-                                                },
-                                                itemState: {
-                                                  ...p.itemState,
-                                                  [nextId]: {
-                                                    origin,
-                                                    group: meta.group,
-                                                    importance: 1,
-                                                  },
-                                                },
-                                              });
-                                              notify("已采纳为自选行动");
-                                            } catch (error) {
-                                              setAdoptionError(
-                                                (error as Error).message,
-                                              );
-                                            } finally {
-                                              adoptionLock.current.delete(p.id);
-                                              setAdopting("");
-                                            }
-                                          }}
-                                        >
-                                          {Object.values(
-                                            p.itemState || {},
-                                          ).some(
-                                            (m) =>
-                                              m.origin ===
-                                              `${id}:suggestion:${i}`,
-                                          )
-                                            ? "已采纳 ✓"
-                                            : adopting === p.id
-                                              ? "正在添加…"
-                                              : "采纳为行动"}
-                                        </button>
-                                      )}
-                                      {Object.values(p.itemState || {}).some(
-                                        (m) =>
-                                          m.origin === `${id}:suggestion:${i}`,
-                                      ) && (
-                                        <span
-                                          className="adoption-receipt"
-                                          role="status"
-                                        >
-                                          已加入任务卡片
-                                        </span>
-                                      )}
-                                    </li>
-                                  ))}
-                                </ul>
-                                {adoptionError && (
-                                  <p role="alert">
-                                    添加失败：{adoptionError}，请重试。
-                                  </p>
-                                )}
-                              </>
-                            )}
-                          </section>
-                        </div>
-                        {!deleted && (
-                          <div className="dialog-footer">
-                            <button onClick={() => setEditing((v) => !v)}>
-                              {editing ? "返回详情" : "手动编辑"}
-                            </button>
-                            <details className="detail-action-menu">
-                              <summary aria-label="卡片操作">
-                                <MoreHorizontal size={23} />
-                              </summary>
-                              <div>
-                                <button onClick={() => setEditing((v) => !v)}>
-                                  {editing ? "查看详情" : "编辑内容"}
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    setEditing(true);
-                                    requestAnimationFrame(() =>
-                                      document
-                                        .querySelector<HTMLInputElement>(
-                                          "dialog[open] input[name=group]",
-                                        )
-                                        ?.focus(),
-                                    );
-                                  }}
-                                >
-                                  分组
-                                </button>
-                                <button
-                                  onClick={() =>
-                                    void update(p, id, { pinned: !meta.pinned })
-                                  }
-                                >
-                                  {meta.pinned ? "取消置顶" : "置顶"}
-                                </button>
-                                <button
-                                  onClick={() => void toggleCompletion(p, id)}
-                                >
-                                  {item.kind === "habit"
-                                    ? meta.checkins?.includes(day)
-                                      ? "撤销今日打卡"
-                                      : "今日打卡"
-                                    : done
-                                      ? "撤销完成 / 归档"
-                                      : item.kind === "task"
-                                        ? "完成"
-                                        : "归档"}
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    setShowHistory((v) => !v);
-                                    setEditing(false);
-                                  }}
-                                >
-                                  修改记录
-                                </button>
-                              </div>
-                            </details>
-                          </div>
-                        )}
-                      </fieldset>
-                    </ItemDialog>
-                  )}
                 </article>
-              ))}
+              ),
+            )}
           </div>
         </section>
       ))}
+      {selected &&
+        rows
+          .filter((row) => row.id === selected)
+          .map((row) => {
+            const { p, item, index, id, meta, deleted, done } = row;
+            return (
+              <ItemDialog
+                key={id}
+                originId={id}
+                onClose={() => setSelected("")}
+              >
+                {p.status !== "ready" && (
+                  <p>
+                    {meta.defaultDecision === "pending"
+                      ? "尚未完成AI整理，请先在卡片上选择保留、删除或重试；原样材料仍可查看。"
+                      : "正在补充读取，本次事项暂不可修改；你可以继续投递或查看其他事项。"}
+                  </p>
+                )}
+                <fieldset
+                  className={"result-body kind-" + item.kind}
+                  disabled={p.status !== "ready" || (!!deleted && editing)}
+                >
+                  <div className="result-heading">
+                    <span>{categories[item.kind]}</span>
+                    <h2>{cardCopy(item).title}</h2>
+                    {meta.pinned && <b>置顶</b>}
+                    {meta.starred && <b>★</b>}
+                  </div>
+                  {(!deleted || editing) && (
+                    <ItemEditor
+                      editing={editing}
+                      key={id}
+                      row={row}
+                      save={save}
+                      notify={notify}
+                      onSaved={() => setEditing(false)}
+                    />
+                  )}
+                  <div hidden={editing}>
+                    {item.due && (
+                      <p
+                        className={
+                          item.due.date < day && !done
+                            ? "is-overdue"
+                            : "result-date"
+                        }
+                      >
+                        {item.kind === "event" ? "发生时间" : "截止"}：
+                        {deadlineLabel(item.due)}{" "}
+                        {item.due.date < day
+                          ? item.kind === "event"
+                            ? "· 已结束"
+                            : !done
+                              ? "· 已逾期"
+                              : ""
+                          : item.due.date === day
+                            ? "· 今天"
+                            : ""}
+                      </p>
+                    )}
+                    <p>
+                      <LinkText text={item.summary} />
+                    </p>
+                    <DeliverySources packet={p} save={save} notify={notify} />
+                    {!deleted && (
+                      <ItemChat
+                        meta={meta}
+                        applyProposals={
+                          onApplyProposals
+                            ? () => onApplyProposals(p.id, id)
+                            : undefined
+                        }
+                        send={async (text, options) => {
+                          const next = await onChat(p.id, id, text, options);
+                          setKind("all");
+                          setDateFilter("all");
+                          setStarOnly(false);
+                          setScope(next.status === "done" ? "done" : "active");
+                        }}
+                      />
+                    )}
+                    {meta.origin && (
+                      <p>此行动由你采纳 AI 建议生成，属于自选行动。</p>
+                    )}
+                    <details
+                      className="item-metadata"
+                      hidden={!showHistory}
+                      open={showHistory}
+                    >
+                      <summary>事项信息与修改记录</summary>
+                      <small>
+                        重要程度：
+                        {
+                          ["低", "普通", "高"][
+                            meta.importance ?? item.importance ?? 1
+                          ]
+                        }{" "}
+                        ·{" "}
+                        {meta.importance !== undefined
+                          ? "人工确认"
+                          : item.importanceReason || "AI 未提供明确依据"}
+                      </small>
+                      {meta.corrected && (
+                        <small>已人工修正，重试不会覆盖此结果</small>
+                      )}
+                      {item.kind === "habit" && (
+                        <p>
+                          {meta.checkins?.includes(day)
+                            ? "今日已打卡"
+                            : "今日待打卡"}{" "}
+                          · 累计 {new Set(meta.checkins || []).size} 天
+                        </p>
+                      )}
+                      {item.kind !== "habit" && meta.completedAt && (
+                        <p>
+                          <small>
+                            完成 / 归档于{" "}
+                            {new Date(meta.completedAt).toLocaleString()}
+                          </small>
+                        </p>
+                      )}
+                      {!!meta.history?.length && (
+                        <details>
+                          <summary>修改与补充记录</summary>
+                          {meta.history.map((change, i) => (
+                            <div key={i}>
+                              <p>
+                                {new Date(change.at).toLocaleString()} ·{" "}
+                                {change.field} · {change.source}
+                              </p>
+                              <p>修改前：{change.before || "未设置"}</p>
+                              <p>修改后：{change.after || "未设置"}</p>
+                            </div>
+                          ))}
+                        </details>
+                      )}
+                    </details>
+                    {deleted ? (
+                      <div className="result-actions">
+                        <span>
+                          剩余{" "}
+                          {Math.max(
+                            0,
+                            30 -
+                              Math.floor(
+                                (Date.now() - Date.parse(deleted)) / 86400000,
+                              ),
+                          )}{" "}
+                          天
+                        </span>
+                        <button
+                          onClick={async () => {
+                            if (p.deletedAt) {
+                              await save({ ...p, deletedAt: undefined });
+                              setSelected("");
+                              notify("已恢复整次投递及其分组");
+                            } else
+                              await update(p, id, {
+                                deletedAt: "",
+                              });
+                          }}
+                        >
+                          恢复{p.deletedAt ? "整次投递" : "事项"}
+                        </button>
+                        {!p.deletedAt && (
+                          <button
+                            onClick={async () => {
+                              if (
+                                !confirm(
+                                  "永久删除此事项及打卡记录？原始投递与其他事项仍保留。",
+                                )
+                              )
+                                return;
+                              const items = [...p.result!.items];
+                              items[index] = {
+                                kind: "other",
+                                title: "已永久删除",
+                                summary: "",
+                                facts: [],
+                                nextSteps: [],
+                                uncertainties: [],
+                                evidence: [],
+                                sourceIds: [],
+                                due: null,
+                              };
+                              await save({
+                                ...p,
+                                result: { ...p.result!, items },
+                                itemState: {
+                                  ...p.itemState,
+                                  [id]: {
+                                    purgedAt: new Date().toISOString(),
+                                  },
+                                },
+                              });
+                            }}
+                          >
+                            永久删除此事项
+                          </button>
+                        )}
+                        <button
+                          onClick={() => {
+                            if (
+                              confirm(
+                                "永久删除整次投递及其中所有事项？此操作无法恢复。",
+                              )
+                            )
+                              void purge(p.id);
+                          }}
+                        >
+                          永久删除整次投递
+                        </button>
+                      </div>
+                    ) : null}
+                    <section
+                      className="item-requirements"
+                      aria-label="原文要求、建议与来源"
+                    >
+                      <h3>要做什么</h3>
+                      <ul>
+                        {item.facts.map((f, i) => (
+                          <li key={i}>
+                            <LinkText text={f} />
+                          </li>
+                        ))}
+                      </ul>
+                      <h3>原文依据</h3>
+                      {item.evidence.map((e, i) => (
+                        <blockquote key={i}>
+                          <small>
+                            {sourceLocation(p.readingCoverage, e.sourceId) ||
+                              p.sources.find((s) => s.id === e.sourceId)?.name}
+                            {e.sourceId === "input"
+                              ? " · 输入原文"
+                              : p.sources
+                                    .find((s) => s.id === e.sourceId)
+                                    ?.text.startsWith("[图像识别转写") ||
+                                  p.sources
+                                    .find((s) => s.id === e.sourceId)
+                                    ?.originalText?.startsWith("[图像识别转写")
+                                ? " · 图像识别转写（需对照原图）"
+                                : " · 文件提取文字"}
+                          </small>
+                          <p>
+                            <LinkText text={e.quote} />
+                          </p>
+                        </blockquote>
+                      ))}
+                      {!!item.nextSteps.length && (
+                        <>
+                          <h3>AI 建议（可选）</h3>
+                          <ul>
+                            {item.nextSteps.map((f, i) => (
+                              <li key={i}>
+                                <LinkText text={f} />
+                                {!deleted && (
+                                  <button
+                                    disabled={
+                                      adopting === p.id ||
+                                      Object.values(p.itemState || {}).some(
+                                        (m) =>
+                                          m.origin === `${id}:suggestion:${i}`,
+                                      )
+                                    }
+                                    onClick={async () => {
+                                      const origin = `${id}:suggestion:${i}`;
+                                      if (adoptionLock.current.has(p.id))
+                                        return;
+                                      if (
+                                        Object.values(p.itemState || {}).some(
+                                          (m) => m.origin === origin,
+                                        )
+                                      )
+                                        return notify("这条建议已采纳");
+                                      adoptionLock.current.add(p.id);
+                                      setAdopting(p.id);
+                                      setAdoptionError("");
+                                      const nextId = crypto.randomUUID();
+                                      try {
+                                        await save({
+                                          ...p,
+                                          itemIds: [
+                                            ...(p.itemIds ||
+                                              p.result!.items.map(
+                                                (_, i) => `${p.id}:${i}`,
+                                              )),
+                                            nextId,
+                                          ],
+                                          result: {
+                                            ...p.result!,
+                                            items: [
+                                              ...p.result!.items,
+                                              {
+                                                ...item,
+                                                kind: "task",
+                                                title: f.slice(0, 150),
+                                                summary:
+                                                  "你采纳的 AI 建议：" + f,
+                                                facts: [],
+                                                nextSteps: [],
+                                                due: null,
+                                              },
+                                            ],
+                                          },
+                                          itemState: {
+                                            ...p.itemState,
+                                            [nextId]: {
+                                              origin,
+                                              group: meta.group,
+                                              importance: 1,
+                                            },
+                                          },
+                                        });
+                                        notify("已采纳为自选行动");
+                                      } catch (error) {
+                                        setAdoptionError(
+                                          (error as Error).message,
+                                        );
+                                      } finally {
+                                        adoptionLock.current.delete(p.id);
+                                        setAdopting("");
+                                      }
+                                    }}
+                                  >
+                                    {Object.values(p.itemState || {}).some(
+                                      (m) =>
+                                        m.origin === `${id}:suggestion:${i}`,
+                                    )
+                                      ? "已采纳 ✓"
+                                      : adopting === p.id
+                                        ? "正在添加…"
+                                        : "采纳为行动"}
+                                  </button>
+                                )}
+                                {Object.values(p.itemState || {}).some(
+                                  (m) => m.origin === `${id}:suggestion:${i}`,
+                                ) && (
+                                  <span
+                                    className="adoption-receipt"
+                                    role="status"
+                                  >
+                                    已加入任务卡片
+                                  </span>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                          {adoptionError && (
+                            <p role="alert">
+                              添加失败：{adoptionError}，请重试。
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </section>
+                  </div>
+                  {!deleted && (
+                    <div className="dialog-footer">
+                      <button onClick={() => setEditing((v) => !v)}>
+                        {editing ? "返回详情" : "手动编辑"}
+                      </button>
+                      <details className="detail-action-menu">
+                        <summary aria-label="卡片操作">
+                          <MoreHorizontal size={23} />
+                        </summary>
+                        <div>
+                          <button onClick={() => setEditing((v) => !v)}>
+                            {editing ? "查看详情" : "编辑内容"}
+                          </button>
+                          <button
+                            onClick={() => {
+                              setEditing(true);
+                              requestAnimationFrame(() =>
+                                document
+                                  .querySelector<HTMLInputElement>(
+                                    "dialog[open] input[name=group]",
+                                  )
+                                  ?.focus(),
+                              );
+                            }}
+                          >
+                            分组
+                          </button>
+                          <button
+                            onClick={() =>
+                              void update(p, id, { pinned: !meta.pinned })
+                            }
+                          >
+                            {meta.pinned ? "取消置顶" : "置顶"}
+                          </button>
+                          <button onClick={() => void toggleCompletion(p, id)}>
+                            {item.kind === "habit"
+                              ? meta.checkins?.includes(day)
+                                ? "撤销今日打卡"
+                                : "今日打卡"
+                              : done
+                                ? "撤销完成 / 归档"
+                                : item.kind === "task"
+                                  ? "完成"
+                                  : "归档"}
+                          </button>
+                          <button
+                            onClick={() => {
+                              setShowHistory((v) => !v);
+                              setEditing(false);
+                            }}
+                          >
+                            修改记录
+                          </button>
+                        </div>
+                      </details>
+                    </div>
+                  )}
+                </fieldset>
+              </ItemDialog>
+            );
+          })}
       <datalist id="project-groups">
         {groups.filter(Boolean).map((g) => (
           <option key={g} value={g} />
@@ -2150,3 +1959,202 @@ function GroupMembership({
   );
 }
 export default memo(Results);
+function ItemEditor({
+  row,
+  save,
+  notify,
+  onSaved,
+  editing,
+}: {
+  editing: boolean;
+  row: ReturnType<typeof buildResultRows>[number];
+  save: (packet: Packet) => Promise<void>;
+  notify: (message: string) => void;
+  onSaved: () => void;
+}) {
+  const { p, item, index, id, meta } = row;
+  const values = {
+    title: item.title ?? "",
+    summary: item.summary ?? "",
+    facts: item.facts.join("\n"),
+    uncertainties: item.uncertainties.join("\n"),
+    kind: item.kind ?? "",
+    date:
+      (item.due?.startDate
+        ? deadlineLabel(item.due).replace(" → ", " 至 ")
+        : item.due?.date) ?? "",
+    time: (item.due?.startDate ? "" : item.due?.time) ?? "",
+    importance: meta.importance ?? item.importance ?? 1,
+    group: meta.group ?? "",
+    order: meta.order ?? index,
+  };
+  // Only override fields the user touched. Sync can still refresh the others.
+  const [draft, setDraft] = useState<
+    Partial<Record<keyof typeof values, string>>
+  >({});
+  function field(name: keyof typeof values) {
+    return {
+      value: draft[name] ?? values[name],
+      onChange: (
+        event: React.ChangeEvent<
+          HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+        >,
+      ) => {
+        const value = event.currentTarget.value;
+        setDraft((previous) => ({ ...previous, [name]: value }));
+      },
+    };
+  }
+  return (
+    <section className="item-editor" hidden={!editing}>
+      <h3>编辑内容与分组</h3>
+      <form
+        key={id}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const data = { ...values, ...draft };
+          const date = data.date;
+          const deadlineChanged =
+            draft.date !== undefined || draft.time !== undefined;
+          let parsedDue = item.due;
+          try {
+            if (deadlineChanged)
+              parsedDue = date
+                ? parseDeadline(date, localDate(), String(data.time || ""))
+                : null;
+          } catch (error) {
+            notify((error as Error).message);
+            return;
+          }
+          const items = [...p.result!.items];
+          items[index] = {
+            ...item,
+            title: String(data.title).trim(),
+            kind: String(data.kind) as BucketKind,
+            due: parsedDue,
+          };
+          items[index] = {
+            ...items[index],
+            summary: String(data.summary || ""),
+            facts: String(data.facts || "")
+              .split("\n")
+              .map((s) => s.trim())
+              .filter(Boolean),
+            uncertainties: String(data.uncertainties || "")
+              .split("\n")
+              .filter(Boolean),
+          };
+          const normalized = {
+            ...absoluteItem(items[index], localDate()),
+            due: item.due,
+          };
+          items[index] = deadlineChanged
+            ? setDeadline(normalized, items[index].due, p.captureDate)
+            : normalized;
+          const edits = [
+            ["标题", item.title, items[index].title],
+            ["分类", item.kind, items[index].kind],
+            ["日期", item.due?.date || "", items[index].due?.date || ""],
+            ["总结", item.summary, items[index].summary],
+          ]
+            .filter(([, before, after]) => before !== after)
+            .map(([field, before, after]) => ({
+              at: new Date().toISOString(),
+              field,
+              before,
+              after,
+              source: "人工确认",
+            }));
+          try {
+            await save({
+              ...p,
+              result: { ...p.result!, items },
+              itemState: {
+                ...p.itemState,
+                [id]: {
+                  ...meta,
+                  corrected: true,
+                  history: [...(meta.history || []), ...edits],
+                  importance: Number(data.importance),
+                  group: String(data.group || ""),
+                  order: Number(data.order),
+                },
+              },
+            });
+          } catch (error) {
+            notify(errorMessage(error));
+            return;
+          }
+          setDraft({});
+          notify("修改已保存，原始来源保留");
+          onSaved();
+        }}
+      >
+        <label>
+          标题
+          <input name="title" required maxLength={150} {...field("title")} />
+        </label>
+        <label>
+          总结
+          <textarea name="summary" aria-label="总结" {...field("summary")} />
+        </label>
+        <label>
+          关键要求（每行一项）
+          <textarea
+            name="facts"
+            aria-label="关键要求（每行一项）"
+            {...field("facts")}
+          />
+        </label>
+        <label>
+          备注（每行一项）
+          <textarea
+            name="uncertainties"
+            aria-label="备注（每行一项）"
+            {...field("uncertainties")}
+          />
+        </label>
+        <label>
+          分类
+          <select name="kind" {...field("kind")}>
+            {Object.entries(categories).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          日期
+          <input
+            type="text"
+            name="date"
+            placeholder="26号 / 26-28 / 明天14:00到16:00"
+            {...field("date")}
+          />
+        </label>
+        <label>
+          时间
+          <input type="time" name="time" {...field("time")} />
+        </label>
+        <label>
+          重要程度
+          <select name="importance" {...field("importance")}>
+            <option value="0">低</option>
+            <option value="1">普通</option>
+            <option value="2">高</option>
+          </select>
+        </label>
+        <label>
+          课程 / 项目
+          <input name="group" {...field("group")} list="project-groups" />
+        </label>
+        <label>
+          自定义位置
+          <input name="order" type="number" {...field("order")} />
+        </label>
+        <button type="submit">保存修改</button>
+      </form>
+    </section>
+  );
+}

@@ -6,7 +6,6 @@ import {
   type RefObject,
 } from "react";
 import { settle } from "./motion";
-import { ADMIN_TEST } from "./edition";
 
 type Options = {
   ids: string[];
@@ -220,7 +219,7 @@ export function useCardDrag(
     // Body touches belong to the browser, including a pause before swiping.
     // Only the explicit grip opts a touch into the long-press sorting gesture.
     if (
-      ADMIN_TEST &&
+      !window.desktop &&
       event.currentTarget.matches(".result-card") &&
       event.pointerType === "touch" &&
       !(event.target as Element).closest(".mobile-card-sort")
