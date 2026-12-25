@@ -7,12 +7,9 @@ import { errorMessage } from "./error-message";
 import CardFiles from "./CardFiles";
 import { sourceLocation } from "../../../../packages/shared/reading-view.mjs";
 import {
-  absoluteItem,
-  setDeadline,
   deadlineLabel,
-  parseDeadline,
 } from "../../../../packages/shared/deadlines.mjs";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Star,
   GripVertical,
@@ -26,7 +23,6 @@ import {
 import ItemDialog from "./ItemDialog";
 import DeliverySources from "./DeliverySources";
 import ItemChat from "./ItemChat";
-import AccountConnection from "./AccountConnection";
 import { cardCopy } from "./card-copy";
 import LinkText from "./LinkText";
 import { leaveCard, resetCard } from "./motion";
@@ -44,79 +40,16 @@ import {
   removeGroupLinks,
 } from "../../../../packages/shared/relations.mjs";
 import { categories } from "./client-ui";
+import {
+  buildSourceSearch,
+  buildResultRows,
+  rankingFields,
+} from "./features/results/results-model";
+import GroupMembership from "./features/results/GroupMembership";
+import ItemEditor from "./features/results/ItemEditor";
+import WorldGroupManager from "./features/results/WorldGroupManager";
+const AccountConnection = lazy(() => import("./AccountConnection"));
 export { categories } from "./client-ui";
-function buildSourceSearch(packets: Packet[]) {
-  return new Map(
-    packets.map((p) => [
-      p.id,
-      [
-        p.text,
-        ...p.sources.map((s) => s.name + " " + s.text),
-        ...p.attachments.map((a) => a.name),
-      ]
-        .join("\n")
-        .toLowerCase(),
-    ]),
-  );
-}
-
-// 将每条投递展开为事项行，兼容历史索引与稳定事项 ID，并沿用已有分组。
-function buildResultRows(
-  packets: Packet[],
-  automaticGroups: ReturnType<typeof buildGroups>,
-) {
-  return packets.map(defaultCard).flatMap((p) =>
-    (p.result?.items || []).map((rawItem, index) => {
-      const id = p.itemIds?.[index] || `${p.id}:${index}`,
-        storedMeta = p.itemState?.[id] || {};
-      const item = absoluteItem(
-        rawItem,
-        p.captureDate,
-        p.sources,
-        storedMeta.chat,
-      );
-      const meta = {
-        ...storedMeta,
-        group:
-          storedMeta.group ??
-          (item.group ||
-            automaticGroups.find((g) =>
-              g.refs.includes(itemRef(p.id, p.itemIds?.[index] || index)),
-            )?.title),
-      };
-      return {
-        p,
-        item,
-        index,
-        id,
-        meta,
-        deleted: p.deletedAt || meta.deletedAt,
-        done:
-          item.kind !== "habit" &&
-          (meta.status === "done" || p.doneIds.includes(index)),
-      };
-    }),
-  );
-}
-
-function rankingFields(
-  row: ReturnType<typeof buildResultRows>[number],
-  activeGroup: string,
-) {
-  return {
-    id: row.id,
-    date: row.item.due?.date,
-    time: row.item.due?.time,
-    kind: row.item.kind,
-    importance: row.meta.importance ?? row.item.importance ?? 1,
-    pinned: !!row.meta.pinned,
-    createdAt: row.p.capturedAt,
-    order:
-      (activeGroup ? row.meta.groupOrder?.[activeGroup] : undefined) ??
-      row.meta.order ??
-      row.index,
-  };
-}
 
 function Results({
   skin,
@@ -736,125 +669,18 @@ function Results({
             </label>
           )}
           {groupManager && (
-            <section className="world-group-manager">
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  try {
-                    await save(
-                      layoutPacket(latestPackets.current, {
-                        ...layout,
-                        groups: [
-                          ...layout.groups,
-                          { id: crypto.randomUUID(), name: newGroup.trim() },
-                        ],
-                      }),
-                    );
-                    setNewGroup("");
-                  } catch (e) {
-                    notify((e as Error).message);
-                  }
-                }}
-              >
-                <input
-                  aria-label="新小组名称"
-                  value={newGroup}
-                  maxLength={80}
-                  onChange={(e) => setNewGroup(e.target.value)}
-                />
-                <button disabled={!newGroup.trim()}>建立小组</button>
-              </form>
-              {layout.groups.map((g, i) => (
-                <div key={g.id}>
-                  <b>{g.name}</b>
-                  <button
-                    onClick={async () => {
-                      const name = prompt("小组新名称", g.name);
-                      if (name?.trim())
-                        try {
-                          await save(
-                            layoutPacket(latestPackets.current, {
-                              ...layout,
-                              groups: layout.groups.map((x) =>
-                                x.id === g.id ? { ...x, name: name.trim() } : x,
-                              ),
-                            }),
-                          );
-                        } catch (e) {
-                          notify((e as Error).message);
-                        }
-                    }}
-                  >
-                    改名
-                  </button>
-                  <button
-                    disabled={!i}
-                    onClick={async () => {
-                      const groups = [...layout.groups];
-                      [groups[i - 1], groups[i]] = [groups[i], groups[i - 1]];
-                      try {
-                        await save(
-                          layoutPacket(latestPackets.current, {
-                            ...layout,
-                            groups,
-                          }),
-                        );
-                      } catch (e) {
-                        notify((e as Error).message);
-                      }
-                    }}
-                  >
-                    上移
-                  </button>
-                  <button
-                    onClick={async () => {
-                      if (
-                        !confirm("删除小组？组内卡片保留，其他小组不受影响。")
-                      )
-                        return;
-                      try {
-                        await save(
-                          layoutPacket(latestPackets.current, {
-                            ...layout,
-                            groups: layout.groups.filter((x) => x.id !== g.id),
-                          }),
-                        );
-                        if (activeGroup === g.id) setActiveGroup("");
-                      } catch (e) {
-                        notify((e as Error).message);
-                      }
-                    }}
-                  >
-                    删除小组
-                  </button>
-                </div>
-              ))}
-              <p>显示类型入口（隐藏不删除内容）</p>
-              {Object.entries(categories).map(([k, label]) => (
-                <label key={k}>
-                  <input
-                    type="checkbox"
-                    checked={!layout.hiddenKinds.includes(k)}
-                    onChange={async (e) => {
-                      try {
-                        await save(
-                          layoutPacket(latestPackets.current, {
-                            ...layout,
-                            hiddenKinds: e.target.checked
-                              ? layout.hiddenKinds.filter((x) => x !== k)
-                              : [...layout.hiddenKinds, k],
-                          }),
-                        );
-                        if (kind === k) setKind("all");
-                      } catch (e) {
-                        notify((e as Error).message);
-                      }
-                    }}
-                  />
-                  {label}
-                </label>
-              ))}
-            </section>
+            <WorldGroupManager
+              layout={layout}
+              latestPackets={latestPackets}
+              newGroup={newGroup}
+              setNewGroup={setNewGroup}
+              activeGroup={activeGroup}
+              setActiveGroup={setActiveGroup}
+              kind={kind}
+              setKind={setKind}
+              save={save}
+              notify={notify}
+            />
           )}
           <div className="world-browsebar">
             <nav className="category-nav" aria-label="内容分类">
@@ -905,15 +731,17 @@ function Results({
         </div>
       )}
       {conflictPacket && window.desktop && (
-        <AccountConnection
-          conflictPacket={conflictPacket}
-          canSwitch={() => false}
-          onClose={() => {
-            setConflictPacket("");
-            window.dispatchEvent(new Event("focus"));
-          }}
-          notify={notify}
-        />
+        <Suspense fallback={null}>
+          <AccountConnection
+            conflictPacket={conflictPacket}
+            canSwitch={() => false}
+            onClose={() => {
+              setConflictPacket("");
+              window.dispatchEvent(new Event("focus"));
+            }}
+            notify={notify}
+          />
+        </Suspense>
       )}
       {(grouped ? groups : [""]).map((group) => (
         <section className="result-group" key={group}>
@@ -1918,243 +1746,4 @@ function Results({
     </section>
   );
 }
-function GroupMembership({
-  name,
-  checked,
-  change,
-  notify,
-}: {
-  name: string;
-  checked: boolean;
-  change: (checked: boolean) => Promise<boolean | undefined>;
-  notify: (message: string) => void;
-}) {
-  const [pending, setPending] = useState<boolean | null>(null),
-    [busy, setBusy] = useState(false);
-  useEffect(() => setPending(null), [checked]);
-  return (
-    <label>
-      <input
-        type="checkbox"
-        checked={pending ?? checked}
-        disabled={busy}
-        aria-busy={busy}
-        onChange={async (e) => {
-          const desired = e.target.checked;
-          setPending(desired);
-          setBusy(true);
-          try {
-            if (!(await change(desired))) setPending(null);
-          } catch (error) {
-            setPending(null);
-            notify((error as Error).message);
-          } finally {
-            setBusy(false);
-          }
-        }}
-      />
-      {name}
-      {busy && <span aria-hidden="true"> · 保存中…</span>}
-    </label>
-  );
-}
 export default memo(Results);
-function ItemEditor({
-  row,
-  save,
-  notify,
-  onSaved,
-  editing,
-}: {
-  editing: boolean;
-  row: ReturnType<typeof buildResultRows>[number];
-  save: (packet: Packet) => Promise<void>;
-  notify: (message: string) => void;
-  onSaved: () => void;
-}) {
-  const { p, item, index, id, meta } = row;
-  const values = {
-    title: item.title ?? "",
-    summary: item.summary ?? "",
-    facts: item.facts.join("\n"),
-    uncertainties: item.uncertainties.join("\n"),
-    kind: item.kind ?? "",
-    date:
-      (item.due?.startDate
-        ? deadlineLabel(item.due).replace(" → ", " 至 ")
-        : item.due?.date) ?? "",
-    time: (item.due?.startDate ? "" : item.due?.time) ?? "",
-    importance: meta.importance ?? item.importance ?? 1,
-    group: meta.group ?? "",
-    order: meta.order ?? index,
-  };
-  // Only override fields the user touched. Sync can still refresh the others.
-  const [draft, setDraft] = useState<
-    Partial<Record<keyof typeof values, string>>
-  >({});
-  function field(name: keyof typeof values) {
-    return {
-      value: draft[name] ?? values[name],
-      onChange: (
-        event: React.ChangeEvent<
-          HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
-        >,
-      ) => {
-        const value = event.currentTarget.value;
-        setDraft((previous) => ({ ...previous, [name]: value }));
-      },
-    };
-  }
-  return (
-    <section className="item-editor" hidden={!editing}>
-      <h3>编辑内容与分组</h3>
-      <form
-        key={id}
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const data = { ...values, ...draft };
-          const date = data.date;
-          const deadlineChanged =
-            draft.date !== undefined || draft.time !== undefined;
-          let parsedDue = item.due;
-          try {
-            if (deadlineChanged)
-              parsedDue = date
-                ? parseDeadline(date, localDate(), String(data.time || ""))
-                : null;
-          } catch (error) {
-            notify((error as Error).message);
-            return;
-          }
-          const items = [...p.result!.items];
-          items[index] = {
-            ...item,
-            title: String(data.title).trim(),
-            kind: String(data.kind) as BucketKind,
-            due: parsedDue,
-          };
-          items[index] = {
-            ...items[index],
-            summary: String(data.summary || ""),
-            facts: String(data.facts || "")
-              .split("\n")
-              .map((s) => s.trim())
-              .filter(Boolean),
-            uncertainties: String(data.uncertainties || "")
-              .split("\n")
-              .filter(Boolean),
-          };
-          const normalized = {
-            ...absoluteItem(items[index], localDate()),
-            due: item.due,
-          };
-          items[index] = deadlineChanged
-            ? setDeadline(normalized, items[index].due, p.captureDate)
-            : normalized;
-          const edits = [
-            ["标题", item.title, items[index].title],
-            ["分类", item.kind, items[index].kind],
-            ["日期", item.due?.date || "", items[index].due?.date || ""],
-            ["总结", item.summary, items[index].summary],
-          ]
-            .filter(([, before, after]) => before !== after)
-            .map(([field, before, after]) => ({
-              at: new Date().toISOString(),
-              field,
-              before,
-              after,
-              source: "人工确认",
-            }));
-          try {
-            await save({
-              ...p,
-              result: { ...p.result!, items },
-              itemState: {
-                ...p.itemState,
-                [id]: {
-                  ...meta,
-                  corrected: true,
-                  history: [...(meta.history || []), ...edits],
-                  importance: Number(data.importance),
-                  group: String(data.group || ""),
-                  order: Number(data.order),
-                },
-              },
-            });
-          } catch (error) {
-            notify(errorMessage(error));
-            return;
-          }
-          setDraft({});
-          notify("修改已保存，原始来源保留");
-          onSaved();
-        }}
-      >
-        <label>
-          标题
-          <input name="title" required maxLength={150} {...field("title")} />
-        </label>
-        <label>
-          总结
-          <textarea name="summary" aria-label="总结" {...field("summary")} />
-        </label>
-        <label>
-          关键要求（每行一项）
-          <textarea
-            name="facts"
-            aria-label="关键要求（每行一项）"
-            {...field("facts")}
-          />
-        </label>
-        <label>
-          备注（每行一项）
-          <textarea
-            name="uncertainties"
-            aria-label="备注（每行一项）"
-            {...field("uncertainties")}
-          />
-        </label>
-        <label>
-          分类
-          <select name="kind" {...field("kind")}>
-            {Object.entries(categories).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          日期
-          <input
-            type="text"
-            name="date"
-            placeholder="26号 / 26-28 / 明天14:00到16:00"
-            {...field("date")}
-          />
-        </label>
-        <label>
-          时间
-          <input type="time" name="time" {...field("time")} />
-        </label>
-        <label>
-          重要程度
-          <select name="importance" {...field("importance")}>
-            <option value="0">低</option>
-            <option value="1">普通</option>
-            <option value="2">高</option>
-          </select>
-        </label>
-        <label>
-          课程 / 项目
-          <input name="group" {...field("group")} list="project-groups" />
-        </label>
-        <label>
-          自定义位置
-          <input name="order" type="number" {...field("order")} />
-        </label>
-        <button type="submit">保存修改</button>
-      </form>
-    </section>
-  );
-}

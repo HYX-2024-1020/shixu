@@ -28,6 +28,11 @@ const { pathToFileURL } = require("node:url");
 const { resolveAsset } = require("./paths.cjs");
 const { mediaType, mediaResponse } = require("./media-response.cjs");
 const { DesktopUpdate } = require("./update.cjs");
+const { DesktopCommandRegistry } = require("./generated/ipc-commands.cjs");
+const assertCommand = (channel, action, fallback = "操作无效") => {
+  if (!DesktopCommandRegistry.get(`${channel}.${action}`))
+    throw new Error(fallback);
+};
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -169,10 +174,10 @@ else {
       });
       ipcMain.handle("update", async (event, action) => {
         validSender(event);
+        assertCommand("update", action, "操作无效");
         if (action === "status") return update.status();
         if (action === "check") return update.check();
         if (action === "download") return update.download();
-        if (action !== "install") throw Error("操作无效");
         if (savingBeforeQuit) return update.status();
         savingBeforeQuit = true;
         try {
@@ -194,6 +199,7 @@ else {
       });
       ipcMain.handle("cloud", async (event, action, value) => {
         validSender(event);
+        assertCommand("cloud", action, "不支持的同步操作");
         if (
           ["activate", "login", "local", "register", "logout", "claim", "resume", "connect"].includes(action) &&
           boardWindow?.win && !boardWindow.win.isDestroyed()
@@ -211,6 +217,7 @@ else {
       });
       ipcMain.handle("store", async (event, method, value, lease) => {
         validSender(event);
+        assertCommand("store", method, "不支持的数据操作");
         return cloud.store(method, value, lease);
       });
       ipcMain.handle("archive", async (event, bytes, extension) => {
