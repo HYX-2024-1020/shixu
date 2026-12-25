@@ -1,4 +1,4 @@
-const { itemsFor, worldView, statePatch } = require("./world");
+const { isSystemRecord, itemsFor, worldView, statePatch } = require("./world");
 const { deadlineSections, mergeCardOrder } = require("./generated/desktop");
 
 // Preserve chronology between dates; use the shared cross-client rank within a date.
@@ -20,7 +20,7 @@ function ddlLists(rows, day, clock, days) {
 }
 function fingerprint(records) {
   return JSON.stringify(
-    records.map((r) => [
+    records.filter((r) => !isSystemRecord(r)).map((r) => [
       r.id,
       r.version,
       r.deletedAt,
