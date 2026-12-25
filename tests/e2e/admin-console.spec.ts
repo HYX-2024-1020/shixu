@@ -377,25 +377,18 @@ test("真实管理 HTTP 数据、行内暂停、独立告警与审计", async ({
     await expect(page.locator('a[href="#/alerts"]')).toHaveText(unresolved);
     await page.reload();
     await expect(safetyAlert).toBeVisible();
+    // Lightweight personal-use billing: missing provider usage logs a non-blocking
+    // unknown record without locking the user's wallet or requiring two-step closure.
     expect(ledger.wallet(userId).spent).toBe(0);
-    const costAlert=page.getByRole("article").filter({hasText:"有调用费用需要核对"});
-    const beforeCoverage=ledger.wallet(userId);
-    await costAlert.getByRole("button",{name:"由平台承担并结案",exact:true}).click();
-    const confirm=costAlert.locator(".inline-confirm");
-    await expect(confirm).toContainText("fixture-owner");await expect(confirm).toContainText("0.000200");
-    await confirm.getByRole("button",{name:"取消",exact:true}).click();
-    expect(ledger.wallet(userId).unknownRisk).toBe(200);
-    await costAlert.getByRole("button",{name:"由平台承担并结案",exact:true}).click();
-    await confirm.getByRole("button",{name:"确认由平台承担并结案",exact:true}).click();
-    await expect(page.getByRole("status").filter({hasText:"已由平台承担"})).toContainText("该告警已结案");
-    await expect(costAlert).toHaveCount(0);expect(ledger.wallet(userId).available).toBe(beforeCoverage.available+200);
-    expect(ledger.call("platform-fixture-call").state).toBe("unknown");expect(ledger.budget().riskMicro).toBe(200);
-    expect(registry.aiPaused()).toBe(true);expect(backend.paused(userId)).toBe(true);
-    await page.getByRole("link",{name:"用户管理",exact:true}).click();await page.locator("tbody tr").first().click();
-    await expect(page.locator(".drawer")).toContainText("平台已承担、供应商账单待核对");
-    await page.locator(".drawer").getByRole("button",{name:"关闭",exact:true}).click();
+    expect(ledger.wallet(userId).available).toBe(20000000);
+    expect(ledger.call("platform-fixture-call").state).toBe("unknown");
+    await expect(
+      page.getByRole("button", { name: "由平台承担并结案" }),
+    ).toHaveCount(0);
+    expect(registry.aiPaused()).toBe(true);
+    expect(backend.paused(userId)).toBe(true);
     await page.getByRole("link", { name: "运维与审计", exact: true }).click();
-    await expect(page.locator(".audit-row")).toHaveCount(5);
+    await expect(page.locator(".audit-row")).toHaveCount(4);
   } finally {
     // Close the test context before its servers, including unused preconnections.
     await page.context().close();

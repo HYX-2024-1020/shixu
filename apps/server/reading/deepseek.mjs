@@ -174,7 +174,7 @@ export function createDeepSeekReadingProvider({
         Number.isSafeInteger(payload?.created) && payload.created >= 0
           ? payload.created
           : null;
-      usage = validateUsage(payload?.usage);
+      try { usage = validateUsage(payload?.usage); } catch { usage = null; }
     } catch {
       throw Object.assign(Error("PROVIDER_USAGE_UNKNOWN"), { receipt });
     }

@@ -1,3 +1,4 @@
+import { storageAccounts } from "./cloud-operations.mjs";
 import { backup, DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -19,12 +20,12 @@ import {
   readSync,
 } from "node:fs";
 import { join, dirname, relative, isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   acquireDataLease,
   resolveDataVersion,
   prepareShadowVersion,
   activateDataVersion,
-  readingAuthorityFloor,
   purgeRetiredData,
   purgeAbandonedShadows,
   reviewDataWriters,
@@ -32,10 +33,8 @@ import {
   completeDataActivation,
 } from "./data-versions.mjs";
 import { ReadingLedger } from "./reading/ledger.mjs";
-import { ReadingRootSafety } from "./reading/root-safety.mjs";
 import { AccountRegistry } from "./sync-accounts.mjs";
 import { AccountsV4 } from "./accounts-v4.mjs";
-import { AccountSafety } from "./account-safety.mjs";
 import { createRuntimeMigrator } from "./data-migration.mjs";
 import { SyncStore } from "./sync-store.mjs";
 import { createAttachmentStore } from "./sync-files.mjs";
@@ -138,13 +137,10 @@ function members(directory) {
 function openAuthorities(config, selected) {
   const ledger = new ReadingLedger(config.ledgerPath);
   try {
-    new ReadingRootSafety(ledger, "system:backup");
     ledger.audit();
     const registry = new AccountRegistry(selected.directory, config.secret);
     try {
       const credentials = new AccountsV4(registry);
-      new AccountSafety(registry, ledger);
-      registry.safety.assert();
       credentials.close();
     } finally {
       registry.close();
@@ -419,7 +415,6 @@ export async function takeCloudSnapshot(config, { now = Date.now() } = {}) {
       createdAt: now,
       expiresAt: now + 7 * 86400000,
       files: result,
-      authorityFloor: readingAuthorityFloor(config.ledgerPath),
       sourceVersion: selected.version,
     };
     durable(join(partial, "manifest.json"), manifest);
@@ -445,14 +440,47 @@ export async function takeCloudSnapshot(config, { now = Date.now() } = {}) {
     lease.release();
   }
 }
+function preserveDeletions(live, restored) {
+  const source = new DatabaseSync(
+    pathToFileURL(live).href + "?mode=ro&immutable=1",
+    { readOnly: true },
+  );
+  let store;
+  try {
+    store = new SyncStore(restored);
+    createAttachmentStore(store);
+    const originals = new OriginalStore(store);
+    originals.transaction(() => {
+      store.db.prepare("UPDATE sync_meta SET value=? WHERE key='epoch'").run(randomUUID());
+      const device = store.createDevice("Snapshot restore").deviceId;
+      store.revokeDevice(device);
+      const trash = source.prepare("SELECT 1 FROM sqlite_master WHERE name='original_trash'").get();
+      for (const row of source.prepare(`SELECT r.id,r.deleted_at,r.purged,${trash ? "t.cleanup" : "NULL AS cleanup"}
+        FROM sync_records r ${trash ? "LEFT JOIN original_trash t ON t.packet=r.id" : ""}
+        WHERE r.deleted_at IS NOT NULL OR r.purged=1`).iterate()) {
+        const record = store.record(row.id);
+        if (!record || record.purged) continue;
+        const apply = (type) => store.apply(device, {
+          opId: randomUUID(), type, id: row.id, baseVersion: store.record(row.id).version,
+        }, store.epoch);
+        if (!record.deletedAt) apply("delete");
+        if (row.purged) apply("purge");
+        else {
+          store.db.prepare("UPDATE sync_records SET deleted_at=? WHERE id=?").run(row.deleted_at, row.id);
+          if (row.cleanup) store.db.prepare("INSERT OR REPLACE INTO original_trash VALUES(?,?)").run(row.id, row.cleanup);
+        }
+      }
+    });
+    store.db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;");
+  } finally {
+    store?.originals?.close();
+    store?.close();
+    source.close();
+  }
+}
 export function restoreCloudSnapshot(config, id, { now = Date.now() } = {}) {
   const snapshot = verifyCloudSnapshot(config.backupRoot, id, { now });
-  // Validate the host-held current floor and the snapshot prefix against the
-  // LIVE independent authority. The historical authority copies are not restored.
-  if (!Array.isArray(config.authorityFloor))
-    throw Error("CURRENT_AUTHORITY_FLOOR_REQUIRED");
-  readingAuthorityFloor(config.ledgerPath, config.authorityFloor);
-  readingAuthorityFloor(config.ledgerPath, snapshot.manifest.authorityFloor);
+  // Restore tenant content only. The live registry and ledger remain current.
   const lease = acquireDataLease(config.directory, "maintenance");
   let ledger;
   try {
@@ -489,8 +517,13 @@ export function restoreCloudSnapshot(config, id, { now = Date.now() } = {}) {
           if (snapshot.manifest.files.some((f) => f.path === member))
             copyFileSync(join(snapshot.directory, member), args.path);
         }
-        // Current registry, independent safety, fee ledger and audit always win.
+        // Keep the live account registry, wallet and audit history. Reapply
+        // deletions made since the snapshot before activating the new epoch.
         migrate(args);
+        if (args.kind === "tenant") {
+          const live = join(selected.directory, relative(args.directory, args.path));
+          preserveDeletions(live, args.path);
+        }
       },
     });
     const pointer = activateDataVersion(lease, prepared, {
@@ -511,9 +544,6 @@ export function restoreCloudSnapshot(config, id, { now = Date.now() } = {}) {
 // Called only by the stopped-service host executor after an interrupted job.
 // Kernel identity proof recovers ownership, never time, cost or task progress.
 export function recoverCloudMaintenance(config, operationId) {
-  if (!Array.isArray(config.authorityFloor))
-    throw Error("CURRENT_AUTHORITY_FLOOR_REQUIRED");
-  readingAuthorityFloor(config.ledgerPath, config.authorityFloor);
   const actor = "cloud-operations",
     authorize = () => true,
     review = reviewDataWriters(config.directory, actor, authorize);
@@ -577,18 +607,20 @@ export function cleanCloudStorage(config, { now = Date.now() } = {}) {
         .prepare("SELECT body FROM reading_prices ORDER BY id LIMIT 1")
         .get().body,
     );
-    for (const member of members(selected.directory).filter((p) =>
-      p.startsWith("users/"),
-    )) {
-      const path = join(selected.directory, member),
-        account = member.split("/")[1],
+    const registry = new DatabaseSync(join(selected.directory, "accounts.sqlite"), { readOnly: true });
+    let plan;
+    try { plan = storageAccounts(registry); } finally { registry.close(); }
+    for (const { id: account } of plan) {
+      const path = join(selected.directory, "users", account, "workspace.sqlite");
+      if (!existsSync(path)) continue;
+      regular(path, selected.directory);
+      const
         store = new SyncStore(path);
       let jobs, originals, tasks;
       try {
         createAttachmentStore(store);
         jobs = createJobQueue(store, null, {}, { archiveLegacy: true });
         originals = new OriginalStore(store, {
-          safety: { ledger, account },
           now: () => now,
         });
         tasks = new ReadingTasks({

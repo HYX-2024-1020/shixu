@@ -1,3 +1,4 @@
+import { storageAccounts } from "./cloud-operations.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { cpus, freemem, totalmem, hostname } from "node:os";
 import { statfsSync, readFileSync, existsSync, lstatSync } from "node:fs";
@@ -12,10 +13,6 @@ const fail = (status, code) => {
       {
         CLEANUP_PREVIEW_CHANGED:
           "预演已过期或待释放对象有变化，请刷新后重新预演；尚未执行本次释放。",
-        STALE_PLATFORM_COST_REVIEW: "费用状态已变化，本次未结案。请取消后重新核对，再确认实际对象和金额。",
-        TASK_STILL_DRAINING: "账号仍有在途计费，请等待请求结束后重新核对。",
-        INVALID_PLATFORM_COST_REVIEW: "当前没有可结案的未知调用，或数量超出本次范围，请刷新核对。",
-        PLATFORM_COST_RECONCILIATION: "平台承担记录与可信账本不一致，已拒绝操作，请联系维护者核对。",
       }[code] || code,
     ),
     { status, code },
@@ -227,47 +224,12 @@ export class AdminBackend {
       },
     );
   }
-  extendTaskLimit(ref, value, operation, actor) {
-    const [account, task, ...rest] = ref.split("~");
-    if (
-      rest.length ||
-      ![account, task].every(
-        (v) => typeof v === "string" && /^[\w-]{1,90}$/.test(v),
-      ) ||
-      !Number.isSafeInteger(value.newLimitSeconds) ||
-      value.newLimitSeconds < 1 ||
-      value.newLimitSeconds > 86400 ||
-      !Number.isSafeInteger(value.generation) ||
-      !Number.isSafeInteger(value.watermark) ||
-      typeof value.reason !== "string" ||
-      !value.reason.trim() ||
-      value.reason.length > 200
-    )
-      fail(400, "INVALID_MAINTENANCE_REQUEST");
-    this.user(account);
-    return this.mutate("task-limit-extend", ref, operation, actor, value, () =>
-      this.routes.extendExecutionLimit(
-        account,
-        task,
-        {
-          operationId: operation,
-          expectedGeneration: value.generation,
-          expectedWatermark: value.watermark,
-          newLimitMs: value.newLimitSeconds * 1000,
-          evidenceHash: createHash("sha256")
-            .update(JSON.stringify([actor, ref, value]))
-            .digest("hex"),
-        },
-        actor,
-      ),
-    );
-  }
   budget() {
     return this.ledger.budget();
   }
   storage(cutoff = this.now()) {
     const root = dirname(this.registry.db.location());
-    const users = this.users(new URLSearchParams("pageSize=100")).items.map(
+    const users = storageAccounts(this.registry.db).map(
       (user) => {
         const path = join(root, "users", user.id, "workspace.sqlite");
         if (!existsSync(path))
@@ -682,7 +644,6 @@ export class AdminBackend {
       spentMicro: w.spent,
       reservedMicro: w.reserved,
       unknownRiskMicro: w.unknownRisk,
-      platformCoveredRiskMicro: this.ledger.db.prepare("SELECT COALESCE(SUM(c.reserved),0) n FROM reading_calls c JOIN reading_platform_cost_calls p ON p.call_id=c.id WHERE c.account=? AND c.state='unknown'").get(id).n,
       availableMicro: w.available,
       aiPausedReason: this.paused(id)
         ? control?.reason || "管理员暂停（含全站控制）"
@@ -803,6 +764,16 @@ export class AdminBackend {
         "warning",
         "全站月预算不足，保留进度，核对预算后需主动继续",
       );
+    const ratio = this.ledger.limits.budgetWarningRatio;
+    for (const [period, spent, limit] of [
+      ["daily", budget.daySpentMicro, budget.dailyMicro],
+      ["monthly", budget.monthSpentMicro, budget.monthlyMicro],
+    ]) {
+      const total = spent + budget.riskMicro;
+      if (limit !== null && total >= limit * ratio && total < limit)
+        add(period + "-warning", "site", "warning",
+          `${period === "daily" ? "今日" : "本月"}预算已使用或预留 ${Math.floor(total / limit * 100)}%`);
+    }
     const priceError = this.pricingHealth();
     signals.push(
       ...serviceFailureSignals(
@@ -832,13 +803,6 @@ export class AdminBackend {
       .prepare("SELECT account FROM reading_wallets")
       .all()) {
       const w = this.ledger.wallet(account);
-      if (w.unknownRisk)
-        add(
-          "unknown-cost",
-          account,
-          "critical",
-          "存在费用不明预留，需核对后继续",
-        );
       if (w.pausedReason)
         add("ledger", account, "critical", `账本门禁：${w.pausedReason}`);
     }
@@ -877,7 +841,9 @@ export class AdminBackend {
   }
   alerts() {
     return this.db
-      .prepare("SELECT * FROM alerts ORDER BY id DESC LIMIT 200")
+      .prepare(`SELECT * FROM alerts WHERE recovered_at IS NULL
+        UNION ALL SELECT * FROM (SELECT * FROM alerts WHERE recovered_at IS NOT NULL ORDER BY id DESC LIMIT 200)
+        ORDER BY id DESC`)
       .all()
       .map((r) => {
         const taskFailure = r.kind.startsWith("task-");
@@ -902,7 +868,8 @@ export class AdminBackend {
           disk: "服务器空间不足",
           cpu: "服务器处理繁忙",
           memory: "服务器内存紧张",
-          "unknown-cost": "有调用费用需要核对",
+          "daily-warning": "今日预算接近上限",
+          "monthly-warning": "本月预算接近上限",
           ledger: "账号费用门禁尚未解除",
           backlog: "新任务正在排队",
           safety: "AI安全开关已关闭",
@@ -943,7 +910,7 @@ export class AdminBackend {
           suggestion: taskFailure
             ? "查看任务报告和费用；管理员可暂停或停止在途任务。核对失败需开发修复，恢复权限后原任务仍需用户主动继续。不得通过清账或强制放行结果处理。"
             : userIssue
-              ? "核对该账号的费用和权限；费用不明需可信收据，不能清除预留来强行恢复。"
+              ? "查看该账号的用量和权限。"
               : r.kind === "backup-missing"
                 ? "在存储与备份页发起一致备份，再查看实际执行回执；提交请求还不代表备份成功。"
                 : ["daily-budget", "monthly-budget"].includes(r.kind)
@@ -965,57 +932,17 @@ export class AdminBackend {
     const alert = this.db.prepare("SELECT * FROM alerts WHERE id=?").get(id);
     if (!alert) fail(404, "ALERT_NOT_FOUND");
     return this.mutate("alert-handle", "alert:" + id, operation, actor, { reason: "核对并处理告警" }, () => {
-      let settled = 0;
-      if (alert.kind === "unknown-cost") {
-        // Only already captured, request-bound supplier usage is evidence.
-        // Never infer nonbilling from cancellation, an HTTP error or a note.
-        for (const call of this.ledger.db.prepare("SELECT id FROM reading_calls WHERE account=? AND state='unknown'").all(alert.object)) {
-          if (this.ledger.receipts.latest(call.id)?.status !== "linked") continue;
-          const usage = this.ledger.receipts.usage(call.id);
-          if (!usage) continue;
-          this.ledger.receipts.assertUsable(call.id);
-          this.ledger.settle(call.id, usage);
-          settled++;
-        }
-        this.ledger.audit(alert.object);
-      }
       if (alert.kind === "backup-missing" && !alert.recovered_at && !this.cloudOperations.jobs().some(j => j.id === operation))
         this.cloudOperations.request("backup", { reason: "从告警创建一致备份" }, operation, actor);
       this.sample();
       const current = this.db.prepare("SELECT recovered_at FROM alerts WHERE id=?").get(id);
       const recovered = !!current?.recovered_at;
       const message = recovered
-        ? `问题已恢复，已退出待处理列表${settled ? `；已核对${settled}次调用费用` : ""}。`
-        : alert.kind === "unknown-cost"
-          ? `已核对现有回执${settled ? `并结算${settled}次调用` : ""}；仍有请求缺少供应商费用凭据，预留与原任务门禁保留。请核对供应商账单后由维护者完成可信费用核对，无需重复调用或填写处置进展。`
+        ? "问题已恢复，已退出待处理列表。"
           : alert.kind === "backup-missing" ? "已提交一致备份，完成后告警自动关闭；可查看执行回执。"
           : "已重新检测，问题仍存在；请使用下方处理入口。恢复后会自动退出待处理，不会自动继续旧任务。";
-      return { accepted: true, recovered, settled, message };
+      return { accepted: true, recovered, message };
     });
-  }
-  platformCostReview(id) {
-    if (!/^\d{1,20}$/.test(id)) fail(400, "INVALID_OPERATION");
-    const alert = this.db.prepare("SELECT * FROM alerts WHERE id=? AND kind='unknown-cost'").get(id);
-    if (!alert) fail(404, "ALERT_NOT_FOUND");
-    const review = this.ledger.platform.preview(alert.object);
-    return { alertId: id, username: this.user(alert.object).username, fingerprint: review.fingerprint,
-      calls: review.calls.map(c => ({ id: c.id, day: c.day, reservedMicro: c.reserved })),
-      totalMicro: review.totalMicro, canConfirm: !alert.recovered_at && !review.draining && review.calls.length > 0 && review.calls.length <= 100,
-      message: review.draining ? "该账号仍有在途计费，请等待请求结束后重新核对。" : review.calls.length > 100 ? "待核对调用较多，请联系维护者分批核对。" : !review.calls.length ? "当前没有可由此入口结案的调用；历史旧账需按原可信核对流程处理。" : "确认后由平台承担所列调用，释放用户风险预留；原调用仍保留未知，后续可信费用不再向用户补扣。不会继续旧任务或解除其他暂停。" };
-  }
-  coverAlertCost(id, value, operation, actor) {
-    if (!/^\d{1,20}$/.test(id) || Object.keys(value || {}).sort().join(",") !== "confirmed,fingerprint" || value.confirmed !== true || !/^[a-f0-9]{64}$/.test(value.fingerprint || "")) fail(400,"INVALID_OPERATION");
-    const alert = this.db.prepare("SELECT * FROM alerts WHERE id=? AND kind='unknown-cost'").get(id);
-    if (!alert) fail(404,"ALERT_NOT_FOUND");
-    return this.mutate("platform-cost-cover", alert.object, operation, actor,
-      { reason: "管理员确认由平台承担未知费用，不向用户收费", alertId: id, fingerprint: value.fingerprint }, () => {
-        let result;
-        try { result = this.ledger.platform.cover(alert.object,value.fingerprint,operation,actor); }
-        catch(e) { fail(409,e.message); }
-        this.sample();
-        const recovered = !!this.db.prepare("SELECT recovered_at FROM alerts WHERE id=?").get(id)?.recovered_at;
-        return { ...result,recovered,message: `已由平台承担${result.coveredCalls}次调用，释放用户风险预留${(result.releasedMicro/1e6).toFixed(6)}元。原始未知记录与审计保留，后续不向用户补扣；${recovered ? "该告警已结案。" : "其他费用问题仍需处理。"}` };
-      });
   }
   followAlert(id, state, note, operation, actor) {
     if (
@@ -1118,7 +1045,7 @@ export class AdminBackend {
       .get(day.slice(0, 7) + "%").n;
     const reserved = this.ledger.db
       .prepare(
-        "SELECT COALESCE(SUM(reserved),0) n FROM reading_calls WHERE state IN ('reserved','sent','unknown')",
+        "SELECT COALESCE(SUM(reserved),0) n FROM reading_calls WHERE state IN ('reserved','sent')",
       )
       .get().n;
     return {

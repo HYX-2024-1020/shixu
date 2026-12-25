@@ -397,7 +397,7 @@ test("invalid chat patches settle returned usage but cannot modify a second item
   );
 });
 
-test("unknown chat usage reserves wallet credit and cannot be retried", async (t) => {
+test("lost chat response allows explicit retry", async (t) => {
   const f = fixture(t, {
     chatProvider: async () => {
       throw Error("response lost");
@@ -405,13 +405,10 @@ test("unknown chat usage reserves wallet credit and cannot be retried", async (t
   });
   f.enqueue();
   const task = await finish(f.tasks);
-  assert.equal(task.reason, "UNKNOWN_COST");
+  assert.equal(task.reason, "READING_TASK_FAILED");
   assert.equal(f.ledger.wallet("synthetic").spent, 0);
-  assert.ok(f.ledger.wallet("synthetic").unknownRisk > 0);
-  assert.throws(
-    () => f.action("continue"),
-    (e) => e.code === "UNKNOWN_COST",
-  );
+  assert.equal(f.ledger.wallet("synthetic").unknownRisk, 0);
+  assert.doesNotThrow(() => f.action("continue"));
   assert.equal(f.calls().chat, 1);
   assert.equal(
     f.ledger.db
@@ -589,7 +586,7 @@ test("paid chat envelope recovers after tenant block failure with its independen
   );
 });
 
-test("chat shutdown keeps unknown risk and discards a late response", async (t) => {
+test("chat shutdown releases reservations and discards a late response", async (t) => {
   let enter, release;
   const entered = new Promise((r) => (enter = r)),
     held = new Promise((r) => (release = r));
@@ -609,7 +606,7 @@ test("chat shutdown keeps unknown risk and discards a late response", async (t) 
   f.tasks.finalizeShutdown();
   const snapshot = f.tasks.get("chat1");
   assert.equal(snapshot.reason, "SHUTDOWN_TIMEOUT");
-  assert.ok(f.ledger.wallet("synthetic").unknownRisk > 0);
+  assert.equal(f.ledger.wallet("synthetic").unknownRisk, 0);
   release();
   await pending;
   assert.deepEqual(f.tasks.get("chat1"), snapshot);

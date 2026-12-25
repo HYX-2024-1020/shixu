@@ -73,8 +73,6 @@ const service = createMultiUserService({
     modelVersion: "synthetic",
     enabled: true,
     credentials: true,
-    accountSafety: true,
-    tenantSafety: true,
     reader: async (...args) => {
       reads++;
       return broker ? broker(...args) : readMaterial(...args);

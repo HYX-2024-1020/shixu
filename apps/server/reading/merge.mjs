@@ -208,7 +208,7 @@ export class ReadingMerge {
   }
   plan(task) {
     const linkedTasks = new Set(
-      this.e.roots.safety.tasks(this.e.roots.stats(task.id).id),
+      this.e.roots.tasks(this.e.roots.stats(task.id).id),
     );
     const blocks = this.db
       .prepare("SELECT * FROM reading_blocks WHERE task=? ORDER BY rowid")
@@ -307,11 +307,9 @@ export class ReadingMerge {
         `SELECT * FROM reading_${this.namespace}_proofs WHERE account=? AND task=? AND fingerprint=?`,
       )
       .get(this.e.account, task, fingerprint);
-    if (proof) this.ledger.receipts.assertUsable(proof.call_id);
     return proof;
   }
   certify(task, fingerprint, callId, result) {
-    this.ledger.receipts.assertUsable(callId);
     const value = sha256(JSON.stringify(result)),
       prior = this.proof(task.id, fingerprint),
       call = this.ledger.call(callId);
@@ -475,18 +473,10 @@ export class ReadingMerge {
             );
           } catch (error) {
             if (this.e.finalSnapshots) return this.e.get(task.id);
-            this.ledger.captureUnknownReceipt(callId, error?.receipt);
             this.ledger.unknown(callId);
-            throw Error("UNKNOWN_COST");
+            throw error;
           }
           if (this.e.finalSnapshots) return this.e.get(task.id);
-          try {
-            validateUsage(response.usage);
-          } catch {
-            this.ledger.captureUnknownReceipt(callId, response.receipt);
-            this.ledger.unknown(callId);
-            throw Error("UNKNOWN_COST");
-          }
           if (!this.e.current(task)) {
             this.ledger.settle(callId, response.usage, response.receipt);
             return this.e.get(task.id);

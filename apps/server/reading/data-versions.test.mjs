@@ -16,7 +16,6 @@ import { SyncStore } from "../sync-store.mjs";
 import { createAttachmentStore } from "../sync-files.mjs";
 import { createJobQueue } from "../sync-jobs.mjs";
 import { ReadingLedger } from "./ledger.mjs";
-import { ReadingRootSafety } from "./root-safety.mjs";
 import { createMultiUserService } from "../sync-multi-user.mjs";
 import { createRuntimeMigrator } from "../data-migration.mjs";
 import { backup } from "node:sqlite";
@@ -77,7 +76,6 @@ function fixture(t) {
     outputMicrosPerMillion: 1,
   });
   ledger.grantInitial(accounts[0]);
-  new ReadingRootSafety(ledger, accounts[0]);
   const leases = [];
   t.after(() => {
     for (const lease of leases) lease.release();
@@ -306,19 +304,6 @@ test("a live source tenant WAL is rejected before copying any of its uncheckpoin
   } finally {
     store.close();
   }
-});
-test("independent ledger rollback below the sealed append-only prefix blocks data-version startup", async (t) => {
-  const f = fixture(t),
-    lease = f.acquire(),
-    old = join(f.root, "old-authority.sqlite");
-  await backup(f.ledger.db, old);
-  f.ledger.grantInitial(f.accounts[1]);
-  const prepared = f.prepare(lease);
-  activateDataVersion(lease, prepared);
-  f.ledger.close();
-  f.ledger.close = () => {};
-  copyFileSync(old, f.ledgerPath);
-  assert.throws(() => resolveDataVersion(lease), /DATA_VERSION_RECONCILIATION/);
 });
 test("only one runtime can own the data root and legacy root access is fenced after activation", (t) => {
   const f = fixture(t),

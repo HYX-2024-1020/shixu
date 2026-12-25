@@ -9,7 +9,6 @@ import { SyncStore } from "../sync-store.mjs";
 import { createAttachmentStore } from "../sync-files.mjs";
 import { createJobQueue } from "../sync-jobs.mjs";
 import { ReadingLedger } from "./ledger.mjs";
-import { ReadingRootSafety } from "./root-safety.mjs";
 import { createRuntimeMigrator } from "../data-migration.mjs";
 import {
   acquireDataLease,
@@ -71,7 +70,6 @@ function fixture(t) {
     outputMicrosPerMillion: 1000000,
   });
   ledger.grantInitial(account);
-  new ReadingRootSafety(ledger, account);
   ledger.reserve({
     callId: "unknown",
     account,

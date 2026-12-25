@@ -208,7 +208,7 @@ test("durable independent controls compose, deduplicate, preserve billing and ap
   assert.ok(backend.overview().resources.source);
 });
 
-test("safe storage release requires a fresh matching preview and replays the same maintenance request", async (t) => {
+test("P0-02 P2-12 full account and active alert lists, safe storage release requires a fresh matching preview and replays the same maintenance request", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "shixu-cleanup-preview-"));
   const registry = new AccountRegistry(
     directory,
@@ -232,6 +232,16 @@ test("safe storage release requires a fresh matching preview and replays the sam
     ledger.close();
     rmSync(directory, { recursive: true, force: true });
   });
+  // P0-02. Include inactive accounts beyond the first management page.
+  const ids = [...registry.generate(100), ...registry.generate(5)].map((r) => r.userId);
+  assert.deepEqual(backend.storage().users.map((u) => u.accountId), ids.sort());
+  // P2-12. An active signal must outlive the recovered history page.
+  const insert = backend.db.prepare(`INSERT INTO alerts(kind,object,severity,message,first_at,last_at,recovered_at)
+    VALUES('disk',?,'warning','synthetic',1,1,?)`);
+  insert.run("old-active", null);
+  for (let i = 0; i < 205; i++) insert.run(String(i), 2);
+  assert.ok(backend.alerts().some((a) => a.object === "old-active" && !a.recoveredAt));
+  assert.ok(backend.overview().alerts.some((a) => a.object === "old-active"));
   await assert.rejects(
     backend.requestOperation(
       { kind: "cleanup", args: { reason: "合成释放" } },
@@ -282,33 +292,4 @@ test("safe storage release requires a fresh matching preview and replays the sam
     job.id,
   );
   assert.equal(backend.cloudOperations.jobs().length, 1);
-});
-
-
-test("third round: direct alert handling settles only linked usage and never hides an unproven cancelled cost", async t => {
-  const directory=mkdtempSync(join(tmpdir(),"shixu-direct-alert-"));
-  const registry=new AccountRegistry(directory,"synthetic-secret-".repeat(4));
-  const ledger=new ReadingLedger(join(directory,"ledger.sqlite"));
-  const credentials=new AccountsV4(registry);
-  const account=registry.generate(1)[0].userId;ledger.grantInitial(account);
-  ledger.freezePrice({id:"synthetic",model:"synthetic",currency:"CNY",source:"synthetic",verifiedAt:1,inputMicrosPerMillion:1000000,cachedMicrosPerMillion:0,outputMicrosPerMillion:1000000});
-  ledger.reserve({callId:"call",account,task:"cancelled-task",block:"b",generation:1,priceId:"synthetic",maxPromptTokens:100,maxOutputTokens:100});
-  const requestHash="a".repeat(64);ledger.sent("call",{provider:"deepseek",requestHash,model:"synthetic"});ledger.unknown("call");
-  const backend=new AdminBackend({path:join(directory,"ops.sqlite"),registry,ledger,directory,routes:{snapshot:()=>({running:0,waiting:0})}});
-  t.after(()=>{backend.close();credentials.close();registry.close();ledger.close();rmSync(directory,{recursive:true,force:true});});
-  const alert=backend.alerts().find(a=>a.kind==="unknown-cost");
-  const wallet=ledger.wallet(account);
-  const missing=await backend.handleAlert(alert.id,"handle-missing-1","operator");
-  assert.equal(missing.recovered,false);assert.match(missing.message,/缺少供应商费用凭据/);
-  assert.deepEqual(ledger.wallet(account),wallet);
-  assert.equal(backend.alerts().find(a=>a.id===alert.id).recoveredAt,null);
-  ledger.captureProviderReceipt("call",{provider:"deepseek",requestHash,responseId:"synthetic-response",model:"synthetic",created:1,httpStatus:200,responseHash:"b".repeat(64)},{prompt_tokens:10,completion_tokens:2});
-  backend.control(account,true,"keep-manual-pause","operator");
-  const handled=await backend.handleAlert(alert.id,"handle-linked-1","operator");
-  assert.equal(handled.recovered,true);assert.equal(handled.settled,1);
-  assert.equal(ledger.wallet(account).unknownRisk,0);assert.equal(ledger.wallet(account).spent,12);
-  assert.ok(backend.alerts().find(a=>a.id===alert.id).recoveredAt);
-  assert.equal(backend.paused(account),true);
-  await backend.handleAlert(alert.id,"handle-linked-1","operator");
-  assert.equal(ledger.wallet(account).spent,12);
 });

@@ -139,7 +139,6 @@ export class AccountsV4 {
     this.closed = true;
   }
   assertOpen() {
-    this.registry.safety?.assert();
     if (this.closed)
       throw new SyncError(503, "SERVICE_CLOSING", "服务正在关闭，请稍后重试");
   }

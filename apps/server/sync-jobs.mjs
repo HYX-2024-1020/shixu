@@ -2,7 +2,6 @@ import {ensureDatabaseSchema}from './database-schema.mjs';
 import {LEGACY_JOBS_SCHEMA}from './database-schemas.mjs';
 import { createHash } from "node:crypto";
 import { SyncError } from "./sync-store.mjs";
-import { migrateLegacyJobs } from "./reading/legacy-jobs.mjs";
 
 const validId = (v) =>
   typeof v === "string" &&
@@ -48,13 +47,8 @@ function withFileSources(store, packet) {
 export function createJobQueue(store, ai, hooks = {}, { archiveLegacy = false } = {}) {
   const db = store.db;
   ensureDatabaseSchema(db,'tenant-jobs',LEGACY_JOBS_SCHEMA);
-  if (archiveLegacy) migrateLegacyJobs(store);
-  const archived = store.meta("legacy_jobs_v4") === "1";
+  const archived = archiveLegacy || store.meta("legacy_jobs_v4") === "1";
   if (archived && ai) throw Error("LEGACY_QUEUE_DISABLED");
-  const cleanupTimer = archived ? setInterval(() => {
-    try { migrateLegacyJobs(store); } catch { /* next query/start fails closed */ }
-  },60000) : null;
-  cleanupTimer?.unref();
   // A provider may already have charged for an interrupted request. Never repeat it automatically.
   db.prepare(
     "UPDATE sync_jobs SET state='interrupted', error='服务重启中断了任务，请核对后手动重试' WHERE state='running'",
@@ -292,7 +286,6 @@ export function createJobQueue(store, ai, hooks = {}, { archiveLegacy = false } 
       stopped = true;
       controller.abort();
       clearTimeout(timer);
-      clearInterval(cleanupTimer);
     },
     redact(packetId) {
       for (const job of db
@@ -303,7 +296,6 @@ export function createJobQueue(store, ai, hooks = {}, { archiveLegacy = false } 
     },
     get(id) {
       if (!validId(id)) throw new SyncError(400, "INVALID_JOB", "任务 ID 无效");
-      if (archived) migrateLegacyJobs(store);
       return publicJob(get(id));
     },
     enqueue(deviceId, input) {

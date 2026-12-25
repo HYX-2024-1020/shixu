@@ -257,10 +257,12 @@ export class SyncStore {
     this.db.prepare("UPDATE sync_devices SET revoked=1 WHERE id=?").run(id);
   }
   record(id) {
-    this.safety?.assert();
     const row = this.db
       .prepare("SELECT * FROM sync_records WHERE id=?")
       .get(id);
+    return this.decodeRecord(row);
+  }
+  decodeRecord(row) {
     return row
       ? {
           id: row.id,
@@ -272,7 +274,6 @@ export class SyncStore {
       : null;
   }
   pull({ cursor = 0, epoch, limit = 100 } = {}) {
-    this.safety?.assert();
     if (
       !Number.isSafeInteger(cursor) ||
       cursor < 0 ||
@@ -293,7 +294,7 @@ export class SyncStore {
       );
     const rows = this.db
       .prepare(
-        "SELECT id,version FROM sync_records WHERE version>? ORDER BY version LIMIT ?",
+        "SELECT * FROM sync_records WHERE version>? ORDER BY version LIMIT ?",
       )
       .all(cursor, limit + 1);
     const more = rows.length > limit;
@@ -302,14 +303,10 @@ export class SyncStore {
       epoch: this.epoch,
       cursor: more ? selected.at(-1).version : this.sequence,
       more,
-      records: selected.map((row) => this.record(row.id)),
+      records: selected.map((row) => this.decodeRecord(row)),
     };
   }
   apply(deviceId, operation, epoch, internal = {}) {
-    if (this.safety && !this.safety.active)
-      return this.safety.transaction(() =>
-        this.apply(deviceId, operation, epoch, internal),
-      );
     if (epoch !== this.epoch)
       fail("RESET_REQUIRED", "服务器资料版本已变化，请先核对本地资料", {
         epoch: this.epoch,
@@ -367,7 +364,7 @@ export class SyncStore {
         }),
       ),
     );
-    const coordinated = this.safety?.active;
+    const coordinated = this.db.isTransaction;
     if (!coordinated) this.db.exec("BEGIN IMMEDIATE");
     try {
       const saved = this.db
@@ -386,18 +383,6 @@ export class SyncStore {
         return response;
       }
       const current = this.record(id);
-      if (
-        ["delete", "purge"].includes(type) &&
-        this.db
-          .prepare(
-            "SELECT 1 FROM sync_records r, json_each(r.data,'$.itemState') m, json_each(m.value,'$.mergedCard.sources') s WHERE r.purged=0 AND json_extract(m.value,'$.purgedAt') IS NULL AND json_extract(s.value,'$.packetId')=? LIMIT 1",
-          )
-          .get(id)
-      )
-        fail(
-          "MERGED_SOURCE_REFERENCED",
-          "此投递仍被合并主卡引用，请先撤销合并；卡片与原件尚未删除",
-        );
       // Trusted in-process task integration only; HTTP handlers never accept
       // this context. Guards run inside the same write transaction.
       this.validateOperation?.(operation, internal);

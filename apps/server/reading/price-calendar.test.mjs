@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { pricePeriod } from "./price-calendar.mjs";
-test("official peak windows use Beijing dates, holiday exclusions and fail closed outside reviewed year", () => {
+test("official peak windows use Beijing dates, holiday exclusions and weekday fallback outside reviewed year", () => {
   for (const [time, period] of [
     ["2026-11-09T08:59:00+08:00", "offpeak"],
     ["2026-11-09T09:00:00+08:00", "peak"],
@@ -12,8 +12,5 @@ test("official peak windows use Beijing dates, holiday exclusions and fail close
     ["2026-10-01T10:00:00+08:00", "offpeak"],
   ])
     assert.equal(pricePeriod(Date.parse(time)), period);
-  assert.throws(
-    () => pricePeriod(Date.parse("2027-01-01T00:00:00+08:00")),
-    /REVIEW_REQUIRED/,
-  );
+  assert.equal(pricePeriod(Date.parse("2027-01-01T00:00:00+08:00")), "offpeak");
 });

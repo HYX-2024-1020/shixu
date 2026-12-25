@@ -3,14 +3,9 @@ import {
   undoCardMerge,
   CardOperationError,
 } from "../generated/ai-core.mjs";
-import { ReadingWindowMaintenance } from "./window-maintenance.mjs";
 import { ReadingTasks } from "./tasks.mjs";
 import { createReadingScheduler } from "./scheduler.mjs";
 import { SyncError } from "../sync-store.mjs";
-import { ReadingCostMaintenance } from "./cost-maintenance.mjs";
-import { ReadingCheckpointMaintenance } from "./checkpoint-maintenance.mjs";
-import { ReadingTimeMaintenance } from "./time-maintenance.mjs";
-import { ReadingMaintenance } from "./maintenance.mjs";
 
 const active = ["queued", "running", "applying"];
 const recoverable = ["cancelled", "paused", "interrupted", "error"];
@@ -55,18 +50,8 @@ const shutdownMessages = {
   CHECKPOINT_RECONCILIATION: "历史任务的累计调用检查点待核对，已完成进度保留",
   SAFETY_RECONCILIATION:
     "资料进度与安全记录不一致，请联系维护者核对；累计费用与时间保留",
-  STALE_COST_REVIEW: "费用核对状态已变化，请刷新后重新发起整理",
-  COST_RECONCILIATION_AUDITED:
-    "费用已核对，累计费用与进度保留；缺失结果继续整理可能再次计费",
-  UNKNOWN_COST:
-    "这份材料的调用费用暂按预留估算，核对前不会重复发起；可继续整理其他材料",
   LEDGER_PAUSED: "费用账本待核对，AI已暂停；已完成进度保留",
-  CHECKPOINT_AUDITED:
-    "调用检查点已核对，累计调用、费用、时间与进度保留；请主动继续",
-  ACTIVE_TIME_AUDITED:
-    "活跃时间已核对并保守补计，累计费用与进度保留；请主动继续",
-  EXECUTION_LIMIT_AUDITED:
-    "维护核对已延长本投递时限，累计费用与时间保留；可继续",
+  TASK_CALL_LIMIT: "本任务已达到调用次数上限，已保存处理进度",
   EXECUTION_LIMIT: "该投递累计活跃时间已用尽，请联系维护者核对",
   REUPLOAD_REQUIRED: "原件已清理，请从保留本机副本的设备重传核对后继续",
   READING_TIMEOUT: "单步读取超时，已完成进度保留；可稍后继续",
@@ -78,11 +63,6 @@ const fail = (status, code) => {
 // Explicitly injected into an isolated service. No automatic wallet grant,
 // migration, provider configuration or production enablement.
 export function createReadingRoutes({
-  maintenanceAuthorize,
-  maintenanceVerifyCost,
-  maintenanceVerifyTime,
-  maintenanceVerifyCheckpoint,
-  maintenanceVerifyWindow,
   ledger,
   reader,
   provider,
@@ -178,38 +158,7 @@ export function createReadingRoutes({
       reason: savedRoot.reason || info.chatSafetyReason || "",
     };
     roots?.set(t.packet, root);
-    const taskCostUnresolved = ledger.taskHasUnresolvedCost(e.account, t.id);
-    const auditedCostAvailable =
-      recoverable.includes(t.state) &&
-      ["UNKNOWN_COST", "SHUTDOWN_TIMEOUT", ""].includes(t.reason) &&
-      e.auditedCostAvailable(t.id, root, wallet);
-    const auditedTimeAvailable =
-      t.reason === "EXECUTION_LIMIT" && e.auditedTimeAvailable(t.id);
-    const checkpointAudited =
-      e.roots.safety.lastCheckpointAudit(root.id) &&
-      !t.reason &&
-      recoverable.includes(t.state);
-    const windowAudited =
-      e.windows.safety.lastAudit(root.id) &&
-      !t.reason &&
-      recoverable.includes(t.state);
-    const displayReason =
-      root.reason ||
-      (wallet.pausedReason === "LEDGER_PAUSED"
-        ? "LEDGER_PAUSED"
-        : windowAudited
-          ? "WINDOW_STATE_AUDITED"
-          : checkpointAudited
-            ? "CHECKPOINT_AUDITED"
-            : auditedTimeAvailable
-              ? "EXECUTION_LIMIT_AUDITED"
-              : auditedCostAvailable
-                ? "COST_RECONCILIATION_AUDITED"
-                : e.roots.safety.lastTimeAudit(root.id) &&
-                    !t.reason &&
-                    recoverable.includes(t.state)
-                  ? "ACTIVE_TIME_AUDITED"
-                  : t.reason);
+    const displayReason = root.reason || wallet.pausedReason || t.reason;
     return {
       contractVersion: 1,
       diagnostic,
@@ -241,7 +190,7 @@ export function createReadingRoutes({
         .prepare("SELECT COUNT(*) n FROM reading_merge_results WHERE task=?")
         .get(t.id).n,
       generation: t.generation,
-      maintenanceOperation: e.maintenanceOperation(t.id),
+      maintenanceOperation: null,
       inputRevision: t.input_revision,
       calls: t.calls,
       hasPreview:
@@ -277,16 +226,14 @@ export function createReadingRoutes({
               !e.remainders.child(t.id) &&
               !root.reason &&
               !wallet.pausedReason &&
-              !taskCostUnresolved &&
               root.activeMs < e.executionLimit(t.id)
                 ? ["remaining"]
                 : []),
               ...(recoverable.includes(t.state) &&
               t.reason !== "ASSOCIATION_INPUT_CHANGED" &&
-              (t.reason !== "EXECUTION_LIMIT" || auditedTimeAvailable) &&
+              t.reason !== "EXECUTION_LIMIT" &&
               root.activeMs < e.executionLimit(t.id) &&
               !wallet.pausedReason &&
-              !taskCostUnresolved &&
               ![
                 "ACTIVE_TIME_RECONCILIATION",
                 "CHECKPOINT_RECONCILIATION",
@@ -382,15 +329,7 @@ export function createReadingRoutes({
               revision: t.input_revision,
               maintenanceOperation: v.maintenanceOperation,
               limitSeconds: Math.ceil(e.executionLimit(t.id) / 1000),
-              limitReview:
-                recoverable.includes(t.state) &&
-                v.rootActiveMs >= e.executionLimit(t.id) &&
-                !e.roots.stats(t.id).reason
-                  ? {
-                      generation: t.generation,
-                      watermark: e.roots.safety.latest(v.rootTaskId).seq,
-                    }
-                  : null,
+              limitReview: null,
               actions: [
                 ...(active.includes(t.state) ? ["pause", "stop"] : []),
                 ...(v.actions.includes("continue") ? ["retry"] : []),
@@ -450,7 +389,6 @@ export function createReadingRoutes({
             )
             .run(
               [
-                "UNKNOWN_COST",
                 "RECONCILIATION_REQUIRED",
                 "MAINTENANCE",
               ].includes(error.message)
@@ -526,119 +464,6 @@ export function createReadingRoutes({
         },
       };
     },
-    maintenanceReview(account, id, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("MAINTENANCE_ACCOUNT_NOT_ATTACHED");
-      return new ReadingMaintenance(e, maintenanceAuthorize).preview(id, actor);
-    },
-    extendExecutionLimit(account, id, request, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("MAINTENANCE_ACCOUNT_NOT_ATTACHED");
-      return new ReadingMaintenance(e, maintenanceAuthorize).extend(
-        id,
-        request,
-        actor,
-      );
-    },
-    windowMaintenanceReview(account, id, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("ACCOUNT_ENGINE_REQUIRED");
-      return new ReadingWindowMaintenance(
-        e,
-        maintenanceAuthorize,
-        maintenanceVerifyWindow,
-      ).preview(id, actor);
-    },
-    windowMaintenanceRestore(account, id, rows, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("ACCOUNT_ENGINE_REQUIRED");
-      return new ReadingWindowMaintenance(
-        e,
-        maintenanceAuthorize,
-        maintenanceVerifyWindow,
-      ).restoreRows(id, rows, actor);
-    },
-    windowMaintenanceRestoreCoverage(account, id, coverage, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("ACCOUNT_ENGINE_REQUIRED");
-      return new ReadingWindowMaintenance(
-        e,
-        maintenanceAuthorize,
-        maintenanceVerifyWindow,
-      ).restoreCoverage(id, coverage, actor);
-    },
-    windowMaintenanceResetInitial(account, id, attachment, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("ACCOUNT_ENGINE_REQUIRED");
-      return new ReadingWindowMaintenance(
-        e,
-        maintenanceAuthorize,
-        maintenanceVerifyWindow,
-      ).resetInitial(id, attachment, actor);
-    },
-    reconcileWindowState(account, id, request, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("ACCOUNT_ENGINE_REQUIRED");
-      return new ReadingWindowMaintenance(
-        e,
-        maintenanceAuthorize,
-        maintenanceVerifyWindow,
-      ).reconcile(id, request, actor);
-    },
-    checkpointMaintenanceReview(account, id, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("MAINTENANCE_ACCOUNT_NOT_ATTACHED");
-      return new ReadingCheckpointMaintenance(
-        e,
-        maintenanceAuthorize,
-        maintenanceVerifyCheckpoint,
-      ).preview(id, actor);
-    },
-    reconcileRootCheckpoint(account, id, request, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("MAINTENANCE_ACCOUNT_NOT_ATTACHED");
-      return new ReadingCheckpointMaintenance(
-        e,
-        maintenanceAuthorize,
-        maintenanceVerifyCheckpoint,
-      ).reconcile(id, request, actor);
-    },
-    timeMaintenanceReview(account, id, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("MAINTENANCE_ACCOUNT_NOT_ATTACHED");
-      return new ReadingTimeMaintenance(
-        e,
-        maintenanceAuthorize,
-        maintenanceVerifyTime,
-      ).preview(id, actor);
-    },
-    reconcileRootTime(account, id, request, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("MAINTENANCE_ACCOUNT_NOT_ATTACHED");
-      return new ReadingTimeMaintenance(
-        e,
-        maintenanceAuthorize,
-        maintenanceVerifyTime,
-      ).reconcile(id, request, actor);
-    },
-    costMaintenanceReview(account, id, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("MAINTENANCE_ACCOUNT_NOT_ATTACHED");
-      return new ReadingCostMaintenance(
-        e,
-        maintenanceAuthorize,
-        maintenanceVerifyCost,
-      ).preview(id, actor);
-    },
-    reconcileCallCost(account, id, request, actor) {
-      const e = engines.get(account);
-      if (!e) throw Error("MAINTENANCE_ACCOUNT_NOT_ATTACHED");
-      return new ReadingCostMaintenance(
-        e,
-        maintenanceAuthorize,
-        maintenanceVerifyCost,
-      ).reconcile(id, request, actor);
-    },
     async handle({
       account,
       device,
@@ -674,8 +499,7 @@ export function createReadingRoutes({
             (![value.ownerPacket, value.ownerItem, value.proposalId].every(v => typeof v === "string" && /^[\w-]{1,110}$/.test(v))))
         )
           fail(422, "INVALID_CARD_OPERATION");
-        if (!store.safety) fail(503, "SAFETY_RECONCILIATION");
-        return store.safety.transaction(() => {
+        return store.originals.transaction(() => {
           const prior = store.db
             .prepare(
               "SELECT fingerprint FROM sync_operations WHERE device_id=? AND op_id=?",
@@ -981,12 +805,6 @@ export function createReadingRoutes({
           fail(503, "RECONCILIATION_REQUIRED");
         } // Reconcile before queue mutation.
         const prior = e.get(value.id);
-        if (
-          !prior &&
-          (value.expectedCostOperation ?? null) !==
-            ledger.recoveryOperation(account)
-        )
-          fail(409, "STALE_COST_REVIEW");
         if (!prior && ledger.wallet(account).pausedReason)
           fail(503, ledger.wallet(account).pausedReason);
         if (

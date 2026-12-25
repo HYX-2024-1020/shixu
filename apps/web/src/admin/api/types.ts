@@ -119,7 +119,6 @@ export interface AdminUser {
   personalAiPaused?: boolean;
   siteAiPaused?: boolean;
   unknownRiskMicro?: number;
-  platformCoveredRiskMicro?: number;
   id: string;
   username: string;
   status: AdminUserStatus;
@@ -215,7 +214,6 @@ export interface AdminTask {
   activeSeconds?: number;
   completedBlocks?: number;
   limitSeconds?: number;
-  limitReview?: { generation: number; watermark: number } | null;
   id: string;
   /** 所属账号 */
   username: string;

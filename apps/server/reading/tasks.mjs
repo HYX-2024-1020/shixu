@@ -297,83 +297,12 @@ export class ReadingTasks {
     if (this.finalSnapshots) return this.finalSnapshots.get(id);
     return this.db.prepare("SELECT * FROM reading_tasks WHERE id=?").get(id);
   }
-  executionLimit(id) {
-    const root = this.roots.forTask(id);
-    return Math.max(
-      this.activeLimitMs,
-      this.roots.safety.lastLimit(root.id)?.new_limit || 0,
-    );
+  // Older clients echo this field with task actions.
+  maintenanceOperation() {
+    return null;
   }
-  auditedTimeAvailable(id) {
-    const root = this.roots.stats(id);
-    return (
-      !root.reason &&
-      !!this.roots.safety.lastLimit(root.id) &&
-      root.activeMs < this.executionLimit(id)
-    );
-  }
-  maintenanceOperation(id) {
-    const limit =
-      this.roots.safety.lastLimit(this.roots.forTask(id).id)?.operation || null;
-    const cost = this.ledger.lastCostAudit(this.account)?.operation;
-    const time = this.roots.safety.lastTimeAudit(
-      this.roots.forTask(id).id,
-    )?.operation;
-    const checkpoint = this.roots.safety.lastCheckpointAudit(
-      this.roots.forTask(id).id,
-    )?.operation;
-    const window = this.windows.safety.lastAudit(
-      this.roots.forTask(id).id,
-    )?.operation;
-    const legacy = this.ledger.legacy.token(this.account);
-    if (legacy)
-      return (
-        "audit:" +
-        sha256(
-          JSON.stringify([
-            limit,
-            cost || null,
-            time || null,
-            checkpoint || null,
-            window || null,
-            legacy,
-          ]),
-        )
-      );
-    if (window)
-      return (
-        "audit:" +
-        sha256(
-          JSON.stringify([
-            limit,
-            cost || null,
-            time || null,
-            checkpoint || null,
-            window,
-          ]),
-        )
-      );
-    if (checkpoint)
-      return (
-        "audit:" +
-        sha256(JSON.stringify([limit, cost || null, time || null, checkpoint]))
-      );
-    return time
-      ? "audit:" + sha256(JSON.stringify([limit, cost || null, time]))
-      : cost
-        ? "audit:" + sha256(JSON.stringify([limit, cost]))
-        : limit;
-  }
-  auditedCostAvailable(
-    id,
-    root = this.roots.stats(id),
-    wallet = this.ledger.wallet(this.account),
-  ) {
-    return (
-      !root.reason &&
-      !!this.ledger.lastCostAudit(this.account, root.id) &&
-      !wallet.pausedReason
-    );
+  executionLimit() {
+    return this.activeLimitMs;
   }
   transaction(fn) {
     this.db.exec("BEGIN IMMEDIATE");
@@ -453,8 +382,6 @@ export class ReadingTasks {
           throw error("IDEMPOTENCY_CONFLICT");
         return prior;
       }
-      if (expectedCostOperation !== this.ledger.recoveryOperation(this.account))
-        throw error("STALE_COST_REVIEW");
       const remainder = remainingOf
         ? this.remainders.prepare(
             remainingOf,
@@ -469,8 +396,6 @@ export class ReadingTasks {
         this.store.record(packetId).data.processingCoverage?.partial
       )
         throw error("REMAINDER_REQUIRED");
-      if (this.ledger.legacy.pending(this.account))
-        throw error("RECONCILIATION_REQUIRED");
       if (this.store.files.unlinked(packetId))
         throw error("ATTACHMENT_UNLINKED");
       if (
@@ -498,7 +423,6 @@ export class ReadingTasks {
           revision,
           this.store.record(packetId).version,
         );
-      this.ledger.legacy.approve(this.account, id, 1);
       if (prepared) this.chat.register(this.get(id), prepared);
       this.roots.attach(this.get(id));
       if (remainder)
@@ -569,13 +493,7 @@ export class ReadingTasks {
         throw error("STALE_TASK");
       if (action === "continue" && task.reason === "ASSOCIATION_INPUT_CHANGED")
         throw error("ASSOCIATION_INPUT_CHANGED");
-      if (
-        action === "continue" &&
-        expectedMaintenanceOperation !== this.maintenanceOperation(id)
-      )
-        throw error("STALE_TASK");
       if (action === "accept-partial") {
-        this.windows.safety.assertRoot(id);
         if (this.roots.stats(id).reason === "WINDOW_STATE_RECONCILIATION")
           throw error("WINDOW_STATE_RECONCILIATION");
         if (this.chat.isChat(id)) throw error("INVALID_TASK_TRANSITION");
@@ -648,22 +566,20 @@ export class ReadingTasks {
           throw error("SAFETY_RECONCILIATION");
         if (
           root.activeMs >= this.executionLimit(id) ||
-          (task.reason === "EXECUTION_LIMIT" && !this.auditedTimeAvailable(id))
+          task.reason === "EXECUTION_LIMIT"
         )
           throw error("EXECUTION_LIMIT");
         if (
           !["cancelled", "paused", "interrupted", "error"].includes(task.state)
         )
           throw error("INVALID_TASK_TRANSITION");
+        if (this.controllers.has(id)) throw error("TASK_STILL_DRAINING");
         if (this.slotOccupied(id)) throw error("TASK_SLOT_FULL");
         if (this.revision(task) !== task.input_revision)
           throw error("INPUT_CHANGED");
         this.ledger.audit(this.account);
         const wallet = this.ledger.wallet(this.account);
         if (wallet.pausedReason) throw error(wallet.pausedReason);
-        if (this.ledger.taskHasUnresolvedCost(this.account, id, true))
-          throw error("UNKNOWN_COST");
-        this.ledger.legacy.approve(this.account, id, task.generation + 1);
         this.db
           .prepare(
             "UPDATE reading_tasks SET generation=generation+1,state='queued',reason='',base_version=?,device=? WHERE id=?",
@@ -810,7 +726,6 @@ export class ReadingTasks {
       throw error("INPUT_DELETED");
     if (!Number.isSafeInteger(offset) || offset < 0)
       throw error("INVALID_PREVIEW_OFFSET");
-    this.windows.safety.assertRoot(id);
     const items = [];
     const coverage = JSON.parse(task.coverage);
     let seen = 0,
@@ -865,8 +780,6 @@ export class ReadingTasks {
   }
   publish(task, coverage, partial = false, afterPublication) {
     const id = task.id;
-    this.windows.safety.assertRoot(id);
-    this.windows.safety.guardCoverage(id, coverage);
     const isChat = this.chat.isChat(id);
     const rawBlocks = this.db
       .prepare("SELECT * FROM reading_blocks WHERE task=? ORDER BY rowid")
@@ -1019,8 +932,6 @@ export class ReadingTasks {
             this.association.plan(task);
         },
         beforeCommit: (response) => {
-          this.windows.safety.assertRoot(id);
-          this.windows.safety.guardCoverage(id, coverage);
           const current = this.get(id);
           if (
             current.generation !== task.generation ||
@@ -1152,7 +1063,6 @@ export class ReadingTasks {
     const execution = { started, excludedMs: 0, phase: "reader" };
     this.executions.set(id, execution);
     let excludedMs = 0;
-    let safetyStep;
     const read = async (
       file,
       pdfWindow,
@@ -1341,13 +1251,9 @@ export class ReadingTasks {
     try {
       this.ledger.dispatchGuard?.(this.account);
       if (root.reason) throw Error(root.reason);
-      this.windows.safety.assertRoot(id);
       if (root.activeMs >= activeLimitMs) throw Error("EXECUTION_LIMIT");
       const wallet = this.ledger.wallet(this.account);
       if (wallet.pausedReason) throw Error(wallet.pausedReason);
-      if (this.ledger.taskHasUnresolvedCost(this.account, id))
-        throw Error("UNKNOWN_COST");
-      safetyStep = this.roots.safety.begin(root.id, id, task.generation);
       if (!isChat && this.association.active(id))
         return await this.association.step(task, {
           signal: controller.signal,
@@ -1399,7 +1305,6 @@ export class ReadingTasks {
             ...(input ? [input] : []),
             ...(packet.attachments || []).filter((f) => !f.deletedAt),
           ];
-      if (paged) this.windows.safety.registerInputs(id, pendingInputs);
       if (isChat && typeof callProvider !== "function")
         throw Error("CHAT_NOT_READY");
       if (
@@ -1465,14 +1370,14 @@ export class ReadingTasks {
       const coverage = paged
         ? this.windows.coverage(id, readable)
         : readable.map(coverageOnly);
-      this.windows.safety.observeCoverage(id, coverage);
+      this.db.prepare("UPDATE reading_tasks SET coverage=? WHERE id=?")
+        .run(JSON.stringify(coverage), id);
       if (
         !readable.some((m) => m.segments.some((s) => s.text.trim())) &&
         !this.db.prepare("SELECT 1 FROM reading_blocks WHERE task=?").get(id)
       ) {
         if (paged) {
           this.transaction(() => this.windows.advance(id, readable));
-          this.windows.safety.confirm(id);
           this.dropMaterial(id);
           if (this.windows.pending(id, pendingInputs, this.#windowCapabilities()))
             return this.get(id);
@@ -1688,18 +1593,10 @@ export class ReadingTasks {
           );
         } catch (error) {
           if (this.finalSnapshots) return this.get(id);
-          this.ledger.captureUnknownReceipt(callId, error?.receipt);
           this.ledger.unknown(callId);
-          throw Error("UNKNOWN_COST");
+          throw error;
         }
         if (this.finalSnapshots) return this.get(id);
-        try {
-          validateUsage(response.usage);
-        } catch {
-          this.ledger.captureUnknownReceipt(callId, response.receipt);
-          this.ledger.unknown(callId);
-          throw Error("UNKNOWN_COST");
-        }
         // Billing remains valid for stale or invalid output. Persist only a
         // validated, bounded result envelope before committing its settlement.
         if (!this.current(task)) {
@@ -1738,7 +1635,6 @@ export class ReadingTasks {
       if (!this.current(task)) return this.get(id);
       if (paged) {
         this.transaction(() => this.windows.advance(id, readable));
-        this.windows.safety.confirm(id);
         this.dropMaterial(id);
         if (this.windows.pending(id, pendingInputs, this.#windowCapabilities()))
           return this.get(id);
@@ -1774,7 +1670,6 @@ export class ReadingTasks {
               "PERSONAL_BUDGET",
               "SITE_BUDGET",
               "SITE_MONTH_BUDGET",
-              "UNKNOWN_COST",
               "EXECUTION_LIMIT",
               "NO_READABLE_MATERIAL",
               "VISUAL_REVIEW_REQUIRED",
@@ -1783,6 +1678,7 @@ export class ReadingTasks {
               "INVALID_VISUAL_REVIEW",
               "ASSOCIATION_CONTEXT_LIMIT",
               "ASSOCIATION_INPUT_CHANGED",
+              "TASK_CALL_LIMIT",
               "TASK_INFLIGHT_BUDGET",
               "CHECKPOINT_NO_PROGRESS",
               "CHECKPOINT_RECONCILIATION",
@@ -1802,7 +1698,6 @@ export class ReadingTasks {
       this.executions.delete(id);
       try {
         if (this.finalSnapshots) {
-          this.controllers.delete(id);
           this.clearMaterial(id);
         } else {
           const activeMs = Math.max(
@@ -1818,7 +1713,6 @@ export class ReadingTasks {
           // resume generations never share one in-flight controller.
           // Check failed/invalid paid calls too, at call 24 itself.
           const checkpoint = this.roots.checkpoint(id);
-          if (safetyStep) this.roots.safety.finish(safetyStep, activeMs);
           if (checkpoint.reason && this.current(task))
             this.db
               .prepare(
@@ -1829,7 +1723,6 @@ export class ReadingTasks {
             this.db
               .prepare("UPDATE reading_tasks SET state='queued' WHERE id=?")
               .run(id);
-          this.controllers.delete(id);
           if (this.get(id)?.state !== "queued") this.clearMaterial(id);
           else {
             clearTimeout(this.cacheTimers.get(id));
@@ -1839,7 +1732,7 @@ export class ReadingTasks {
           }
         }
       } finally {
-        if (safetyStep) this.roots.safety.abandon(safetyStep);
+        this.controllers.delete(id);
       }
     }
   }

@@ -12,7 +12,6 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { AccountRegistry } from "./sync-accounts.mjs";
 import { AccountsV4 } from "./accounts-v4.mjs";
-import { AccountSafety } from "./account-safety.mjs";
 import { SyncStore } from "./sync-store.mjs";
 import { createAttachmentStore } from "./sync-files.mjs";
 import { OriginalStore } from "./originals.mjs";
@@ -61,7 +60,6 @@ async function fixture(t) {
   const registry = new AccountRegistry(directory, secret),
     credentials = new AccountsV4(registry),
     ledger = new ReadingLedger(ledgerPath);
-  new AccountSafety(registry, ledger);
   const invite = registry.generate(1)[0];
   const user = await credentials.register(
     {
@@ -136,7 +134,6 @@ test("real cross-database snapshots restore old tenant data using the live trust
   const registry = new AccountRegistry(f.config.directory, secret),
     credentials = new AccountsV4(registry),
     ledger = new ReadingLedger(f.config.ledgerPath);
-  new AccountSafety(registry, ledger);
   await credentials.changePassword(
     f.account,
     {
@@ -164,7 +161,6 @@ test("real cross-database snapshots restore old tenant data using the live trust
     },
     store.epoch,
   );
-  ledger.legacy.approve(f.account, "synthetic-call", 1);
   ledger.reserve({
     callId: "call",
     account: f.account,

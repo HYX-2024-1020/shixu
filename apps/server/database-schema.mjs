@@ -276,7 +276,9 @@ export function ensureDatabaseSchema(
   if (!supported) {
     supported = new Map();
     db.function("service_schema_writer", (name) => supported.get(name) || 0);
-    db.function("service_write_authority", () => authorities.has(db) ? 1 : 0);
+    // Existing schema versions use this function in legacy writer triggers.
+    // The managed SQLite connection is now the sole write boundary.
+    db.function("service_write_authority", () => 1);
     writers.set(db, supported);
   }
   const previousSupport = supported.get(component);

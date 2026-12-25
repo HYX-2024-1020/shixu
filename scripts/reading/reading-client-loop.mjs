@@ -1,6 +1,3 @@
-import { ReadingLegacyMaintenance } from "../../apps/server/reading/legacy-ledger.mjs";
-import { SyncStore as LegacyStore } from "../stage-a/legacy/sync-store.mjs";
-import { createJobQueue as legacyQueue } from "../stage-a/legacy/sync-jobs.mjs";
 import {acquireDataLease,prepareShadowVersion,activateDataVersion} from '../../apps/server/data-versions.mjs';
 import {createRuntimeMigrator} from '../../apps/server/data-migration.mjs';
 import {registerSyntheticTenantWriter,openSyntheticTenantWriter}from './reading-synthetic-writer.mjs';
@@ -208,28 +205,11 @@ export async function runClientLoop({
   try {
     const invitation = service.registry.generate(1)[0];
     const invite = invitation.invite;
-    if (legacyJobs) {
-      const old = new LegacyStore(join(directory,"server","users",invitation.userId,"workspace.sqlite"));
-      try {
-        const device = old.createDevice("synthetic-old").deviceId;
-        legacyQueue(old,null).stop();
-        old.apply(device,{id:"legacy-packet",opId:"legacy-seed",type:"put",baseVersion:0,data:{text:"canonical",sources:[{id:"input",name:"inline",text:"canonical"}],attachments:[],itemIds:["kept"],result:{summary:"",warnings:[],items:[{title:"kept paid item"}]}}},old.epoch);
-        for (const [n,state] of ["queued","running","applying","done","error","conflict","interrupted"].entries()) {
-          old.db.prepare("INSERT INTO sync_jobs VALUES(?,?,?,?,?,?,?,?,?)").run("old-job-"+n,device,"legacy-packet","a".repeat(64),JSON.stringify({id:"old-job-"+n,packetId:"legacy-packet",kind:"organize",instruction:"discarded full input"}),state,state==="applying"?JSON.stringify({result:{items:[{title:"unverified paid result"}]}}):null,"",new Date().toISOString());
-        }
-      } finally { old.close(); }
-      service.registry.db.prepare("INSERT INTO ai_usage VALUES(?,?,?,?,?,?)").run(invitation.userId,"old-job-0","a".repeat(64),"2026-10-31",5000,"pending");
-    }
     await cloud.init();
     await cloud.action("activate", { invite });
     const account = cloud.config.devices[cloud.config.active].userId;
     service.registry.limits(account, { requestsPerMinute: 1000 }); // Burst-heavy synthetic replay only.
-    let legacyHost;
-    if(legacyLedger){
-      service.registry.db.prepare('INSERT INTO ai_usage VALUES(?,?,?,?,?,?)').run(account,'synthetic-old-job','a'.repeat(64),'2026-10-31',5000,'done');
-      legacyHost=new ReadingLegacyMaintenance(ledger,({actor})=>actor==='synthetic-host',({account,sourceHash,usageHash,evidenceHash})=>({account,sourceHash,usageHash,evidenceHash,final:true,currency:'CNY',allHistoricalActivityCovered:true,proofIdHash:'b'.repeat(64),spentMicros:1400,beijingDays:[{day:new Date(Date.now()+8*3600000).toISOString().slice(0,10),micros:1400}]}));
-      legacyHost.intake(service.registry,{operationId:'synthetic-intake',expectedSourceHash:legacyHost.preview(service.registry,'synthetic-host').sourceHash},'synthetic-host');
-    }else ledger.grantInitial(account); // Explicit synthetic reconciliation, never automatic on login.
+    ledger.grantInitial(account);
     const response = await fetch(base + "/api/v3/activate/wechat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -329,43 +309,6 @@ export async function runClientLoop({
       assert.equal(service.dataVersion,'synthetic-v1');
       await cloud.action('sync');await page.sync();
       assert.equal(calls,0);assert.equal(parserRuns,0);
-    }
-    if(legacyJobs) {
-      await cloud.action("sync"); await page.sync();
-      for(const [n,state] of ["interrupted","interrupted","conflict","done","error","conflict","interrupted"].entries()) {
-        const windows=await cloud.request(cloud.config.active,"GET","/api/v3/jobs/old-job-"+n);
-        const mini=await page._transport("GET","/api/v3/jobs/old-job-"+n);
-        assert.equal(windows.state,state);assert.equal(mini.state,state);
-        assert.equal(windows.eligible,false);assert.equal(mini.verified,false);
-        if(n===2){assert.equal(windows.output.result.items[0].title,"unverified paid result");assert.equal(mini.output.result.items[0].title,"unverified paid result");}
-      }
-      for(const pull of [await cloud.request(cloud.config.active,"GET","/api/v4/changes?cursor=0"),await page._transport("GET","/api/v4/changes?cursor=0")]) {
-        const record=pull.records.find(r=>r.id==="legacy-packet");assert.deepEqual(record.data.sources,[]);assert.deepEqual(record.data.itemIds,["kept"]);assert.equal(record.version,2);
-      }
-      await assert.rejects(page._transport("POST","/api/v3/jobs",{id:"retry"}),e=>e.code==="CLIENT_UPGRADE_REQUIRED");
-      assert.equal(service.registry.db.prepare("SELECT state FROM ai_usage WHERE job_id='old-job-0'").get().state,"pending");
-      assert.equal(calls,0);assert.equal(parserRuns,0);
-      return {bothClientAdapters:true,realProviderCalls:0,simulatedProviderCalls:calls,states:7,noAutomaticTask:true};
-    }
-    if(legacyLedger){
-      await cloud.action('sync');await page.sync();
-      assert.equal(cloud.status().account.wallet.unknownRisk,5000);
-      assert.equal(cloud.status().account.wallet.pausedReason,'RECONCILIATION_REQUIRED');
-      assert.match(page.data.accountAiState,/历史费用待核对/);
-      const miniWallet=await page._transport('GET','/api/v4/wallet');assert.equal(miniWallet.granted,0);assert.equal(miniWallet.unknownRisk,5000);
-      await assert.rejects(cloud.request(cloud.config.active,'POST','/api/v4/maintenance/legacy-ledger',{actor:'synthetic-host',spentMicros:0}),e=>e.code==='NOT_FOUND');
-      const oldCostOperation=cloud.status().account.wallet.costAuditOperation;
-      const review=legacyHost.review(account,'synthetic-host');
-      legacyHost.reconcile(account,{operationId:'synthetic-final-bill',evidenceHash:'c'.repeat(64),expectedLedgerSequence:review.ledgerSequence},'synthetic-host');
-      await cloud.action('sync');await page.sync();
-      assert.equal(cloud.status().account.wallet.spent,1400);assert.equal(cloud.status().account.wallet.granted,20000000);
-      assert.match(page.data.accountAiState,/累计已消费/);
-      const after=await page._transport('GET','/api/v4/wallet');assert.equal(after.spent,1400);assert.equal(after.unknownRisk,0);
-      const stale={id:crypto.randomUUID(),packetId:'legacy-missing-packet',kind:'organize',contractVersion:1,epoch:cloud.config.devices[cloud.config.active].epoch,baseVersion:1,expectedCostOperation:oldCostOperation};
-      await assert.rejects(cloud.request(cloud.config.active,'POST','/api/v4/tasks',stale),e=>e.code==='STALE_COST_REVIEW');
-      await assert.rejects(page._transport('POST','/api/v4/tasks',{...stale,id:crypto.randomUUID()}),e=>e.code==='STALE_COST_REVIEW');
-      assert.equal(calls,0);assert.equal(parserRuns,0);assert.equal(cloud.readJobs().length,0);assert.equal(page._jobs.length,0);
-      return {synthetic:true,realProviderCalls:0,simulatedProviderCalls:calls,spentMicros:1400,unknownBefore:5000,unknownAfter:0,bothClientAdapters:true,noAutomaticTask:true};
     }
     const body =
       original?.body ||

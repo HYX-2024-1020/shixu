@@ -3,8 +3,6 @@
 import { join, dirname, resolve, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { existsSync } from "node:fs";
-import { SyncStore as LegacyStore } from "../../../scripts/stage-a/legacy/sync-store.mjs";
-import { createAttachmentStore as legacyFiles } from "../../../scripts/stage-a/legacy/sync-files.mjs";
 import { SyncStore } from "../sync-store.mjs";
 import { createAttachmentStore } from "../sync-files.mjs";
 import {
@@ -27,8 +25,8 @@ export function manufactureLegacyTaskTenant(f, { includeRoots = false } = {}) {
     throw Error("SYNTHETIC_FIXTURE_REQUIRED");
   const path = join(f.directory, "legacy-task-tenant.sqlite");
   if (existsSync(path)) throw Error("SYNTHETIC_TARGET_EXISTS");
-  const legacy = new LegacyStore(path);
-  legacyFiles(legacy);
+  const legacy = new SyncStore(path);
+  createAttachmentStore(legacy);
   for (const schema of [
     READING_TASKS_SCHEMA,
     READING_REUSE_SCHEMA,
@@ -52,7 +50,7 @@ export function manufactureLegacyTaskTenant(f, { includeRoots = false } = {}) {
     ];
     const projections = legacy.db
       .prepare(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'sync_%' ORDER BY name",
+        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'reading_%' ORDER BY name",
       )
       .all()
       .map((r) => r.name);
