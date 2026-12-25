@@ -1,3 +1,4 @@
+const { isSystemRecord } = require("./records");
 const { makeId } = require("./sync-client");
 const KEY = "shixu:mini:local:v1";
 function createLocalWorkspace(read, write) {
@@ -12,7 +13,9 @@ function createLocalWorkspace(read, write) {
   };
   const change = (id, mutate) => {
     const before = records.find((r) => r.id === id);
+    if (isSystemRecord(before) || isSystemRecord({ id })) throw new Error("系统记录不可修改");
     const next = mutate(before);
+    if (isSystemRecord(next)) throw new Error("系统记录不可修改");
     commit([...records.filter((r) => r.id !== id), next]);
     return id;
   };

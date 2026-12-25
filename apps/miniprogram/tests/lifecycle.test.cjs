@@ -262,3 +262,142 @@ test("launching a new version preserves draft and merely offers the downloaded u
   assert.equal(visible.value.updateReady, true);
   assert.equal(applies, 0);
 });
+
+const navigate = (page, tab) => page.switchTab({ currentTarget: { dataset: { tab } } });
+
+test("P0-03 capture, trash, counters and stale destructive events exclude system records", () => {
+  const { KEY } = require("../lib/local-workspace");
+  const records = [
+    { id: "ok", data: { id: "ok", text: "本机投递" } },
+    { id: "shixu_world_layout", data: { id: "shixu_world_layout" } },
+    { id: "layout", data: { id: "layout", worldLayout: { groups: ["学习"] } } },
+    { id: "board", data: { id: "board", recordType: "board-workspace" } },
+    { id: "trash", deletedAt: "2026-12-01", data: { id: "trash", worldLayout: {} } },
+  ];
+  const store = new Map([[KEY, { version: 1, records }]]);
+  const { page } = pageFixture({ store, confirm: true });
+  assert.deepEqual(page.data.rows.map((row) => row.id), ["ok"]);
+  assert.equal(page.data.count, 1);
+  assert.equal(page.data.recordTotal, 1);
+  page.setData({ currentCaptureId: "layout" });
+  page.toggleDeleted();
+  assert.equal(page.data.recordTotal, 0);
+  assert.equal(page.data.currentRows.length, 0);
+  for (const { id } of records.slice(1)) {
+    const event = { currentTarget: { dataset: { id } } };
+    assert.equal(page._record(id), undefined);
+    page.remove(event);
+    page.restore(event);
+    page.purgePacket(event);
+    page.resolveConflict(event);
+  }
+  page._showTab("settings");
+  assert.equal(page.data.localCount, 1);
+  assert.deepEqual(page._client.records(), records);
+});
+
+test("P0-03 old queued layout deletions stay on disk and never reach the server", async () => {
+  const { createMiniClient } = require("../lib/mini-client");
+  const id = "shixu_world_layout";
+  const local = { id, data: { id }, pending: true, deletedAt: "2026-12-01" };
+  const outbox = [{ operation: { id, type: "delete" }, local }];
+  const conflicts = [{ id: "legacy", local: { data: { worldLayout: {} } } }];
+  let state = { version: 1, epoch: null, cursor: 0, records: {}, outbox, conflicts };
+  const client = createMiniClient({
+    read: () => state,
+    write: (value) => { state = value; },
+    request: async (method, path) => {
+      assert.equal(method, "GET");
+      return path.endsWith("/status")
+        ? { application: "shixu-sync", protocolVersion: 2, epoch: "server" }
+        : { epoch: "server", cursor: 0, more: false, records: [] };
+    },
+  });
+  assert.throws(() => client.remove(id), /系统记录/);
+  assert.throws(() => client.purge(id), /系统记录/);
+  assert.throws(() => client.put("legacy", { worldLayout: {} }), /系统记录/);
+  const result = await client.sync();
+  assert.equal(result.pending, 0);
+  assert.equal(result.conflicts, 0);
+  assert.deepEqual(state.outbox, outbox);
+  assert.deepEqual(state.conflicts, conflicts);
+});
+
+test("PERF-06 only active lists cross setData, tab changes read the latest records", () => {
+  const { page } = pageFixture();
+  const patches = [];
+  const setData = page.setData;
+  page.setData = function (patch) {
+    patches.push(patch);
+    setData.call(this, patch);
+  };
+  const sent = (key) => patches.some((patch) => Object.hasOwn(patch, key));
+  const put = (title) => page._client.put("p", {
+    text: title, itemIds: ["task"],
+    result: { items: [{ kind: "task", title, due: null }] },
+  });
+  put("第一次");
+  page._refresh();
+  assert.equal(page.data.ddlCount, 1);
+  assert.ok(sent("rows"));
+  assert.ok(!sent("items") && !sent("ddlUnsure"));
+  patches.length = 0;
+  page._refresh();
+  assert.equal(patches.length, 0);
+  navigate(page, "world");
+  assert.equal(page.data.items[0].title, "第一次");
+  patches.length = 0;
+  put("第二次");
+  page._refresh();
+  assert.ok(sent("items"));
+  assert.ok(!sent("rows") && !sent("draftFiles") && !sent("ddlUnsure"));
+  navigate(page, "ddl");
+  assert.equal(page.data.ddlUnsure[0].title, "第二次");
+  patches.length = 0;
+  put("第三次");
+  page._refresh();
+  assert.ok(sent("ddlUnsure"));
+  assert.ok(!sent("items") && !sent("rows"));
+  navigate(page, "capture");
+  assert.equal(page.data.rows[0].title, "第三次");
+});
+
+test("PERF-06 sync batches uploads and polling into one refresh, including failure", async () => {
+  const { page } = pageFixture();
+  page.setData({ localMode: false });
+  const calls = [];
+  const refresh = page._refresh.bind(page);
+  page._refresh = () => { calls.push("refresh"); refresh(); };
+  page._client.sync = async () => ({ epoch: "server", conflicts: 0 });
+  page._uploadFiles = async () => { calls.push("upload"); };
+  page._pollJobs = async () => { calls.push("poll"); };
+  await Promise.all([page.sync(), page.syncQuietly()]);
+  assert.deepEqual(calls, ["upload", "poll", "refresh"]);
+  calls.length = 0;
+  page._uploadFiles = async () => { throw Error("offline"); };
+  assert.equal(await page.sync(), false);
+  assert.deepEqual(calls, ["refresh"]);
+  assert.match(page.data.syncStatus, /offline/);
+  calls.length = 0;
+  await Promise.all([page._queueRefresh(), page._queueRefresh()]);
+  assert.deepEqual(calls, ["refresh"]);
+  calls.length = 0;
+  page._client.revision = () => 1;
+  page._uploadFiles = async () => false;
+  await page.syncQuietly();
+  assert.deepEqual(calls, []);
+});
+
+test("all WXML bind/catch handlers exist on the composed Page or the gesture WXS module", () => {
+  const { page } = pageFixture();
+  const xml = readFileSync(resolve(__dirname, "../pages/index/index.wxml"), "utf8");
+  const gesture = { module: { exports: {} } };
+  vm.runInNewContext(readFileSync(resolve(__dirname, "../lib/drag-gesture.wxs"), "utf8"), gesture);
+  const bindings = [...xml.matchAll(/\b(?:bind|catch)[\w:-]+\s*=\s*["']([^"']+)["']/g)];
+  assert.ok(bindings.length > 0);
+  for (const [, name] of bindings) {
+    const wxs = name.match(/^\{\{dragGesture\.(\w+)\}\}$/);
+    const handler = wxs ? gesture.module.exports[wxs[1]] : page[name];
+    assert.equal(typeof handler, "function", name);
+  }
+});

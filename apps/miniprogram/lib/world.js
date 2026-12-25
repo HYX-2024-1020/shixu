@@ -1,3 +1,4 @@
+const { isDelivery, isSystemRecord } = require("./records");
 const {
   compareItems,
   absoluteItem,
@@ -14,12 +15,11 @@ const localDay = () => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 function itemsFor(records) {
-  const packets = records
-    .filter((r) => !r.purged && r.data)
+  const deliveries = records.filter(isDelivery);
+  const packets = deliveries
     .map((r) => ({ ...r.data, deletedAt: r.deletedAt || undefined }));
   const groups = buildGroups(packets);
-  return records.flatMap((record) => {
-    if (!record.data || record.purged || record.data.recordType === 'board-workspace') return [];
+  return deliveries.flatMap((record) => {
     const p = record.data;
     return (p.result && Array.isArray(p.result.items) ? p.result.items : [])
       .map((rawItem, index) => {
@@ -183,4 +183,4 @@ function statePatch(packet, row, changes) {
     updatedAt: new Date().toISOString(),
   };
 }
-module.exports = { KINDS, localDay, itemsFor, worldView, statePatch };
+module.exports = { isSystemRecord, isDelivery, KINDS, localDay, itemsFor, worldView, statePatch };

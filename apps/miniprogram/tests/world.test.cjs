@@ -340,14 +340,16 @@ test("group reorder cannot cross groups and persists on reopen", () => {
   for (const id of ["task-a", "task-c"]) p._changeItem(id, { group: "课程" });
   for (const id of ["task-b", "task-d"]) p._changeItem(id, { group: "灵感" });
   p.setData({ sort: "custom", grouped: true });
-  p._refresh();
+  p.switchTab(tabEvent("world"));
   const initial = p.data.items
     .filter((r) => r.group === "课程")
     .map((r) => r.id);
+  assert.equal(initial.length, 2);
   p.moveItem({ currentTarget: { dataset: { id: initial[0], direction: 1 } } });
   const after = p.data.items.filter((r) => r.group === "课程").map((r) => r.id);
   assert.deepEqual([...after], [...initial].reverse());
   const reopened = fixture({ store: f.store });
+  reopened.page.switchTab(tabEvent("world"));
   assert.deepEqual(
     [
       ...reopened.page.data.items
@@ -545,9 +547,11 @@ test("large source histories stay out of card payloads and records paginate with
   const f = fixture({ store: new Map([[KEY, { version: 1, records }]]) });
   assert.equal(f.page.data.rows.length, 30);
   assert.equal(f.page.data.recordTotal, 45);
+  f.page.switchTab(tabEvent("world"));
   assert.equal(f.page.data.items[0].meta, undefined);
   assert.equal(f.page.data.items[0].search, undefined);
   assert.ok(Buffer.byteLength(JSON.stringify(f.page.data)) < 1024 * 1024);
+  f.page.switchTab(tabEvent("capture"));
   f.page.recordPage({ currentTarget: { dataset: { step: 1 } } });
   assert.equal(f.page.data.rows.length, 15);
   assert.equal(f.page._client.records()[0].data.text.length, 48000);
@@ -555,6 +559,7 @@ test("large source histories stay out of card payloads and records paginate with
 
 test("DDL creates grounded dates, infers omitted clocks, shares completion, and reopens without drift", async () => {
   const { page, store } = fixture();
+  page.switchTab(tabEvent("ddl"));
   page.setData({
     ddlTitle: "明天交报告",
     ddlDate: "明天下午三点",
@@ -671,6 +676,7 @@ test("an undated mini card retains its explicitly stated clock instead of showin
 
 test("DDL ranges retain both endpoints through editing, restart and shared completion", async () => {
   const { page, store } = fixture();
+  page.switchTab(tabEvent("ddl"));
   page.setData({ ddlTitle: "合成区间", ddlDate: "明天14:00到后天16:00" });
   page.addDdl();
   let row = itemsFor(page._client.records())[0];
@@ -706,7 +712,7 @@ test("habit check-in retains the card, repairs legacy completion and keeps detai
   data.itemState["task-a"].status = "done";
   data.itemState["task-a"].checkins = ["2020-01-01"];
   page._client.put("p", data);
-  page._refresh();
+  page.switchTab(tabEvent("world"));
   assert.equal(page.data.activeCount, 2);
   assert.equal(page.data.doneCount, 0);
   page.openItem(event("task-a"));
@@ -719,6 +725,7 @@ test("habit check-in retains the card, repairs legacy completion and keeps detai
   assert.equal(page.data.selected.checkinCount, 2);
   assert.deepEqual(page._client.records()[0].data.doneIds, []);
   const reopened = fixture({ store }).page;
+  reopened.switchTab(tabEvent("world"));
   assert.equal(
     reopened.data.items.find((r) => r.id === "task-a").checked,
     true,
@@ -766,7 +773,7 @@ test("greeting and feeding restore idle copy and use shared durations", () => {
 test("native scope and kind pickers filter cards without exposing separate scope buttons", () => {
   const { page } = fixture();
   page._client.put("p", packet());
-  page._refresh();
+  page.switchTab(tabEvent("world"));
   assert.equal(page.data.categories.find((c) => c.key === "task").count, 1);
   page.setKind({ detail: { value: page.data.kindKeys.indexOf("idea") } });
   assert.equal(page.data.items.length, 1);
@@ -1006,6 +1013,7 @@ test("DDL date partitions allow rank changes without changing dates, clocks, ran
     ["task-c", "task-a"],
   );
   const reopened = fixture({ store: f.store }).page;
+  reopened.switchTab(tabEvent("ddl"));
   assert.deepEqual(
     reopened.data.ddlOverdue.map((r) => r.id),
     ["task-c", "task-a"],
@@ -1184,7 +1192,9 @@ test("pinning after drag selects Windows priority ranking and brings the item to
   p.togglePin(event("task-d"));
   assert.equal(p.data.sort, "priority");
   assert.equal(p.data.items[0].id, "task-d");
-  assert.equal(fixture({ store: f.store }).page.data.items[0].id, "task-d");
+  const reopened = fixture({ store: f.store }).page;
+  reopened.switchTab(tabEvent("world"));
+  assert.equal(reopened.data.items[0].id, "task-d");
 });
 test("FLIP preview animates sibling slots and clears the inverse transform before settling", async () => {
   const f = dragFixture(),
@@ -1386,7 +1396,7 @@ test("mini countdown covers every DDL section, retains interval clocks and refre
     }));
     data.result.items[4].dueCleared = true;
     page._client.put(data.id, data);
-    page._refresh();
+    page.switchTab(tabEvent("ddl"));
     const rows = () => [
       ...page.data.ddlOverdue,
       ...page.data.ddlSections.flatMap((s) => s.rows),
@@ -1414,6 +1424,7 @@ test("mini countdown covers every DDL section, retains interval clocks and refre
     assert.equal(row("soon").countdown, "已完成");
     const reopened = fixture({ store, date: Clock }).page;
     try {
+      reopened.switchTab(tabEvent("ddl"));
       assert.equal(
         reopened.data.ddlDone.find((r) => r.id === "soon").countdown,
         "已完成",
@@ -1761,7 +1772,7 @@ test("submit resets and re-applies the capture anchor after each render", () => 
 test("search clear and filter reset restore the whole world without stale timers", () => {
   const { page } = fixture();
   page._client.put("p", packet());
-  page._refresh();
+  page.switchTab(tabEvent("world"));
   page.setData({ query: "实验", kind: "task", starOnly: true, group: "课程" });
   page._refreshWorld();
   assert.equal(page.data.filterActive, true);
@@ -1907,4 +1918,23 @@ test("audio stop failure detaches and destroys the stale instance without breaki
   assert.equal(page._skinAudio, null);
   assert.equal(page._skinAudioFile, "");
   assert.equal(offNetworkCalls, 1);
+});
+
+test("P0-03 system packets never supply cards, groups, trash or deadlines", () => {
+  const normal = packet();
+  const records = [
+    { id: normal.id, data: normal },
+    { id: "shixu_world_layout", data: packet("stale") },
+    { id: "legacy", data: { ...packet("legacy"), worldLayout: { groups: [] } } },
+    { id: "board", data: { ...packet("board"), recordType: "board-workspace" } },
+    { id: "deleted", deletedAt: "2026-01-01", data: packet("shixu_world_layout") },
+  ];
+  assert.deepEqual(itemsFor(records), itemsFor(records.slice(0, 1)));
+  assert.equal(worldView(records).matched, 2);
+  assert.equal(worldView(records, { scope: "trash" }).matched, 0);
+  const { page } = fixture({ store: new Map([[KEY, { version: 1, records }]]) });
+  page.switchTab(tabEvent("ddl"));
+  assert.equal(page.data.ddlCount, 1);
+  page.switchTab(tabEvent("world"));
+  assert.deepEqual(page.data.items.map((row) => row.packetId), ["p", "p"]);
 });
