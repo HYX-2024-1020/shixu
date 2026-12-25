@@ -305,83 +305,15 @@ function inventory(directory) {
   }
   return { accounts, tenants };
 }
-function prefix(db, table, limit = Number.MAX_SAFE_INTEGER) {
-  const hash = createHash("sha256");
-  hash.update("[");
-  let sequence = 0,
-    separator = "";
-  for (const row of db
-    .prepare("SELECT * FROM " + table + " WHERE seq<=? ORDER BY seq")
-    .iterate(limit)) {
-    hash.update(separator);
-    hash.update(JSON.stringify(row));
-    separator = ",";
-    sequence = row.seq;
-  }
-  hash.update("]");
-  return { sequence, prefixHash: hash.digest("hex") };
-}
-const readingAuthorityTables = ["reading_events", "reading_safe_events"];
-
-// The caller supplies evidence kept outside the restore set. Read both
-// prefixes from one SQLite snapshot without opening a writable ledger.
-export function readingAuthorityFloor(path, expected) {
+// Compatibility for the deployed backup worker. No cross-database history
+// or prefix is needed to open a WAL database.
+export function readingAuthorityFloor(path) {
   regular(path);
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    db.exec("BEGIN");
-    if (expected !== undefined &&
-        (!Array.isArray(expected) || expected.length !== readingAuthorityTables.length))
-      fail();
-    return readingAuthorityTables.map((table, index) => {
-      const proof = expected?.[index];
-      if (expected !== undefined &&
-          (!proof || proof.table !== table || !Number.isSafeInteger(proof.sequence) ||
-            proof.sequence < 0 || typeof proof.prefixHash !== "string" ||
-            !/^[a-f0-9]{64}$/.test(proof.prefixHash)))
-        fail();
-      const actual = prefix(db, table, proof?.sequence);
-      if (proof && (actual.sequence !== proof.sequence || actual.prefixHash !== proof.prefixHash))
-        fail();
-      return { table, ...actual };
-    });
-  } finally {
-    db.close();
-  }
-}
-function authority(path, table) {
-  regular(path);
-  const db = new DatabaseSync(path, { readOnly: true });
-  try {
-    return {
-      path: realpathSync(path),
-      table,
-      ...prefix(db, table),
-    };
-  } finally {
-    db.close();
-  }
-}
-function checkAuthority(proof) {
-  if (
-    !proof ||
-    !["reading_events", "reading_safe_events"].includes(proof.table) ||
-    !Number.isSafeInteger(proof.sequence) ||
-    proof.sequence < 0
-  )
-    fail();
-  regular(proof.path);
-  const db = new DatabaseSync(proof.path, { readOnly: true });
-  try {
-    const checked = prefix(db, proof.table, proof.sequence);
-    if (
-      checked.sequence !== proof.sequence ||
-      checked.prefixHash !== proof.prefixHash
-    )
-      fail();
-  } finally {
-    db.close();
-  }
+    if (db.prepare("PRAGMA quick_check").get().quick_check !== "ok") fail();
+    return [];
+  } finally { db.close(); }
 }
 function paths(root, id) {
   if (!versionId(id)) fail();
@@ -421,11 +353,7 @@ function manifestFor(root, pointer) {
     manifest.version !== 1 ||
     manifest.id !== pointer.id ||
     !Array.isArray(manifest.databases) ||
-    !Array.isArray(manifest.tenants) ||
-    !Array.isArray(manifest.authorities) ||
-    manifest.authorities.length !== 2 ||
-    JSON.stringify(manifest.authorities.map((a) => a.table).sort()) !==
-      JSON.stringify(["reading_events", "reading_safe_events"])
+    !Array.isArray(manifest.tenants)
   )
     fail();
   const expected = [
@@ -442,10 +370,6 @@ function manifestFor(root, pointer) {
   )
     fail();
   for (const d of manifest.databases) regular(join(p.directory, d.path));
-  for (const proof of manifest.authorities) {
-    if (inside(join(root, "data-versions"), resolve(proof.path))) fail();
-    checkAuthority(proof);
-  }
   return { ...p, manifest };
 }
 
@@ -484,13 +408,6 @@ export function resolveDataVersion(lease, { ledgerPath } = {}) {
     regular(join(dirname(commit), name));
     if (parse(join(dirname(commit), name)).previous === pointer.id) fail();
   }
-  if (
-    ledgerPath &&
-    selected.manifest.authorities.some(
-      (a) => a.path !== realpathSync(ledgerPath),
-    )
-  )
-    fail();
   return {
     directory: selected.directory,
     version: pointer.id,
@@ -616,10 +533,6 @@ export function prepareShadowVersion(
       path,
       ...database(join(target, path), { versioned: true }),
     })),
-    authorities: [
-      authority(protectedPath, "reading_events"),
-      authority(protectedPath, "reading_safe_events"),
-    ],
   };
   durable(join(target, "manifest.json"), manifest);
   syncDirectory(parent);

@@ -267,8 +267,14 @@ export function createAdminService({
           req.headers["x-csrf-token"] !== session.csrf
         )
           throw failure(403, "CSRF_REJECTED", "操作凭据无效，请重新登录");
+        const readAuthorized = async () => {
+          const value = await readJson(req);
+          if (sessions.get(token) !== session || session.expires <= now())
+            throw failure(401, "SESSION_EXPIRED", "会话已过期，请重新登录");
+          return value;
+        };
         if (path === "/admin/v1/logout" && req.method === "POST") {
-          const body = await readJson(req);
+          const body = await readAuthorized();
           if (Object.keys(body).length)
             throw failure(400, "INVALID_REQUEST", "退出请求无效");
           await record("logout");
@@ -283,7 +289,7 @@ export function createAdminService({
             return;
           }
           if (req.method === "POST" && path === "/admin/v1/operations") {
-            const value = await readJson(req);
+            const value = await readAuthorized();
             if (Object.keys(value).sort().join(",") !== "args,kind")
               throw failure(400, "INVALID_OPERATION", "操作内容无效");
             json(
@@ -305,7 +311,7 @@ export function createAdminService({
             return;
           }
           if (req.method === "POST" && path === "/admin/v1/budget") {
-            const value = await readJson(req);
+            const value = await readAuthorized();
             if (
               Object.keys(value).sort().join(",") !==
               "dailyMicro,monthlyMicro,reason"
@@ -349,7 +355,7 @@ export function createAdminService({
             path,
           );
           if (req.method === "POST" && taskAction) {
-            const value = await readJson(req);
+            const value = await readAuthorized();
             if (
               Object.keys(value).sort().join(",") !==
               "action,generation,maintenanceOperation,revision"
@@ -366,39 +372,9 @@ export function createAdminService({
             );
             return;
           }
-          const limit = /^\/admin\/v1\/tasks\/([\w~-]+)\/execution-limit$/.exec(
-            path,
-          );
-          if (req.method === "POST" && limit) {
-            const value = await readJson(req);
-            if (
-              Object.keys(value).sort().join(",") !==
-              "generation,newLimitSeconds,reason,watermark"
-            )
-              throw failure(400, "INVALID_OPERATION", "操作内容无效");
-            json(
-              200,
-              await backend.extendTaskLimit(
-                limit[1],
-                value,
-                req.headers["x-operation-id"],
-                username,
-              ),
-            );
-            return;
-          }
           const handleAlert = /^\/admin\/v1\/alerts\/(\d{1,20})\/handle$/.exec(path);
-          const coverCost = /^\/admin\/v1\/alerts\/(\d{1,20})\/platform-cost$/.exec(path);
-          if (coverCost && req.method === "GET") {
-            json(200, backend.platformCostReview(coverCost[1]));
-            return;
-          }
-          if (coverCost && req.method === "POST") {
-            json(200, await backend.coverAlertCost(coverCost[1], await readJson(req), req.headers["x-operation-id"], username));
-            return;
-          }
           if (req.method === "POST" && handleAlert) {
-            if (Object.keys(await readJson(req)).length) throw failure(400, "INVALID_OPERATION", "操作内容无效");
+            if (Object.keys(await readAuthorized()).length) throw failure(400, "INVALID_OPERATION", "操作内容无效");
             json(200, await backend.handleAlert(handleAlert[1], req.headers["x-operation-id"], username));
             return;
           }
@@ -408,7 +384,7 @@ export function createAdminService({
           const followAlert =
             /^\/admin\/v1\/alerts\/(\d{1,20})\/followup$/.exec(path);
           if (req.method === "POST" && followAlert) {
-            const value = await readJson(req);
+            const value = await readAuthorized();
             if (Object.keys(value).sort().join(",") !== "note,state")
               throw failure(400, "INVALID_OPERATION", "操作内容无效");
             json(
@@ -424,7 +400,7 @@ export function createAdminService({
             return;
           }
           if (req.method === "POST" && readAlert) {
-            const value = await readJson(req);
+            const value = await readAuthorized();
             if (Object.keys(value).length)
               throw failure(400, "INVALID_OPERATION", "操作内容无效");
             json(
@@ -444,7 +420,7 @@ export function createAdminService({
           }
           const enabled = /^\/admin\/v1\/users\/([\w-]+)\/enabled$/.exec(path);
           if (req.method === "POST" && enabled) {
-            const value = await readJson(req);
+            const value = await readAuthorized();
             if (Object.keys(value).sort().join(",") !== "enabled,reason")
               throw failure(400, "INVALID_OPERATION", "操作内容无效");
             json(
@@ -461,7 +437,7 @@ export function createAdminService({
           }
           const topup = /^\/admin\/v1\/users\/([\w-]+)\/topup$/.exec(path);
           if (req.method === "POST" && topup) {
-            const value = await readJson(req);
+            const value = await readAuthorized();
             if (Object.keys(value).sort().join(",") !== "amountMicro,note")
               throw failure(400, "INVALID_OPERATION", "操作内容无效");
             json(
@@ -481,7 +457,7 @@ export function createAdminService({
               path,
             );
           if (req.method === "POST" && revoke) {
-            if (Object.keys(await readJson(req)).length)
+            if (Object.keys(await readAuthorized()).length)
               throw failure(400, "INVALID_OPERATION", "操作内容无效");
             json(
               200,
@@ -498,7 +474,7 @@ export function createAdminService({
             path,
           );
           if (req.method === "POST" && reset) {
-            if (Object.keys(await readJson(req)).length)
+            if (Object.keys(await readAuthorized()).length)
               throw failure(400, "INVALID_OPERATION", "操作内容无效");
             json(
               200,
@@ -515,7 +491,7 @@ export function createAdminService({
               path,
             );
           if (req.method === "POST" && control) {
-            const body = await readJson(req);
+            const body = await readAuthorized();
             if (Object.keys(body).some((k) => k !== "reason"))
               throw failure(400, "INVALID_OPERATION", "操作内容无效");
             json(

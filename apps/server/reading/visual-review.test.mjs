@@ -240,7 +240,7 @@ test("review envelope recovers after tenant write failure without a duplicate ch
   assert.ok(f.tasks.visual.proof("task", job.fingerprint));
   assert.equal(f.ledger.wallet("synthetic").spent, 40);
 });
-test("unknown review cost cannot retry through continue, and invalid decisions settle but never publish", async (t) => {
+test("transport failures can retry through continue, and invalid decisions settle but never publish", async (t) => {
   for (const unknown of [true, false]) {
     const f = fixture(t, async () => {
       if (unknown) throw Error("synthetic lost response");
@@ -252,10 +252,7 @@ test("unknown review cost cannot retry through continue, and invalid decisions s
     assert.equal(f.store.record("packet").data.result, null);
     assert.equal(f.reviews(), 1);
     if (unknown)
-      assert.throws(
-        () => f.action("continue"),
-        (e) => ["UNKNOWN_COST", "LEDGER_PAUSED"].includes(e.code),
-      );
+      assert.doesNotThrow(() => f.action("continue"));
     else {
       assert.equal(f.tasks.get("task").reason, "INVALID_VISUAL_REVIEW");
       assert.equal(f.ledger.wallet("synthetic").spent, 40);

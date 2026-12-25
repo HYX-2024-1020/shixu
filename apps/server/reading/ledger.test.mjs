@@ -129,44 +129,24 @@ test("call identity, frozen price and settlement are immutable/idempotent with c
     /IMMUTABLE_PRICE/,
   );
 });
-test("missing usage cannot be settled at zero; unknown risk persists across days and restart", (t) => {
-  let now = Date.parse("2026-10-28T15:59:59Z");
-  const { ledger, reopen } = fixture(t, {
-    now: () => now,
-    siteDailyMicros: 1500000,
-  });
+test("P1-01 same task id has independent in-flight limits per account", (t) => {
+  const { ledger } = fixture(t, { taskInflightMicros: 1000000 });
+  ledger.grantInitial("other");
+  ledger.reserve(request(1));
+  assert.throws(() => ledger.reserve(request(2)), /TASK_INFLIGHT_BUDGET/);
+  assert.equal(ledger.reserve(request(3, { account: "other" })).state, "reserved");
+});
+test("missing usage logs an estimate without blocking the next call after restart", (t) => {
+  const { ledger, reopen } = fixture(t);
   ledger.reserve(request(1));
   ledger.sent("call:1");
-  for (const bad of [
-    {},
-    null,
-    [],
-    { prompt_tokens: -1, completion_tokens: 1 },
-    { prompt_tokens: 1.5, completion_tokens: 1 },
-  ])
-    assert.throws(() => ledger.settle("call:1", bad), /INVALID_USAGE/);
-  ledger.recoverSent();
-  assert.equal(ledger.call("call:1").state, "unknown");
-  assert.equal(ledger.wallet("account").spent, 0);
-  assert.equal(ledger.wallet("account").reserved, 0);
-  assert.throws(() => ledger.reserve(request(2)), /UNKNOWN_COST/);
-  assert.equal(ledger.wallet("account").pausedReason, "");
-  assert.equal(ledger.wallet("account").unknownRisk, 1000000);
-  assert.equal(ledger.reserve(request(3, {
-    task: "unrelated", maxPromptTokens: 100000, maxOutputTokens: 0,
-  })).state, "reserved");
-  now += 2000;
-  ledger.grantInitial("other");
-  assert.throws(
-    () => ledger.reserve(request(2, { account: "other" })),
-    /SITE_BUDGET/,
-  );
-  const reopened = reopen();
-  assert.equal(reopened.call("call:1").state, "unknown");
-  ledger.settle("call:1", { prompt_tokens: 2, completion_tokens: 1 });
-  assert.equal(ledger.wallet("account").spent, 4);
+  ledger.settle("call:1", null);
+  const next = reopen();
+  assert.equal(next.db.prepare("SELECT amount FROM reading_events WHERE kind='missing-usage'").get().amount, 1000000);
+  assert.equal(next.wallet("account").available, 20000000);
+  assert.equal(next.reserve(request(2)).state, "reserved");
 });
-test("only provably unsent calls can release; under-reservation records spending and pauses", (t) => {
+test("only provably unsent calls can release; under-reservation records actual spending", (t) => {
   const { ledger } = fixture(t);
   ledger.reserve(request(1));
   ledger.releaseUnsent("call:1");
@@ -177,5 +157,14 @@ test("only provably unsent calls can release; under-reservation records spending
   assert.throws(() => ledger.releaseUnsent("call:2"), /NOT_PROVEN_UNSENT/);
   ledger.settle("call:2", { prompt_tokens: 2000000, completion_tokens: 1 });
   assert.equal(ledger.wallet("account").spent, 2000002);
-  assert.throws(() => ledger.reserve(request(3)), /LEDGER_PAUSED/);
+  assert.equal(ledger.reserve(request(3)).state, "reserved");
+});
+
+test("call ceiling counts missing usage and allows idempotent replay", (t) => {
+  const { ledger } = fixture(t, { maxTaskCalls: 1 });
+  ledger.reserve(request(1));
+  ledger.sent("call:1");
+  ledger.settle("call:1");
+  assert.equal(ledger.reserve(request(1)).state, "settled");
+  assert.throws(() => ledger.reserve(request(2)), /TASK_CALL_LIMIT/);
 });

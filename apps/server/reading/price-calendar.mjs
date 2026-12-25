@@ -14,10 +14,8 @@ export function pricePeriod(at) {
   const date = new Date(at + 8 * 3600000),
     day = date.toISOString().slice(5, 10),
     hour = date.getUTCHours() + date.getUTCMinutes() / 60;
-  if (date.getUTCFullYear() !== 2026)
-    throw Error("PRICE_CALENDAR_REVIEW_REQUIRED");
   const weekday = date.getUTCDay() > 0 && date.getUTCDay() < 6;
-  const holiday = holidays.some(([start, end]) => day >= start && day <= end);
+  const holiday = date.getUTCFullYear() === 2026 && holidays.some(([start, end]) => day >= start && day <= end);
   return weekday &&
     !holiday &&
     ((hour >= 9 && hour < 12) || (hour >= 14 && hour < 18))

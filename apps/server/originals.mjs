@@ -2,7 +2,6 @@ import { statfsSync } from "node:fs";
 import { dirname } from "node:path";
 import { ensureDatabaseSchema } from "./database-schema.mjs";
 import { TENANT_ORIGINALS_SCHEMA } from "./database-schemas.mjs";
-import { TenantSafety } from "./tenant-safety.mjs";
 import { createHash } from "node:crypto";
 import { SyncError } from "./sync-store.mjs";
 
@@ -50,7 +49,6 @@ export class OriginalStore {
       now = Date.now,
       pool = originalMemoryPool(),
       stagingMs = 15 * 60000,
-      safety,
       freeSpace,
     } = {},
   ) {
@@ -72,8 +70,7 @@ export class OriginalStore {
     this.db
       .prepare("INSERT OR IGNORE INTO sync_meta VALUES('originals_v4','1')")
       .run();
-    if (!this.db.prepare("SELECT 1 FROM original_safety_checkpoint").get())
-      this.db
+    this.db
         .exec(`INSERT OR IGNORE INTO original_files(packet,id,hash,name,type,size,mode,state)
       SELECT a.packet_id,a.id,a.hash,a.name,a.type,b.size,'retained','legacy_pending_notice' FROM sync_attachments a JOIN sync_blobs b ON a.hash=b.hash;`);
     const files = store.files;
@@ -169,23 +166,17 @@ export class OriginalStore {
           .prepare("SELECT 1 FROM original_trash WHERE packet=? AND cleanup<=?")
           .get(op.id, this.now())
       )
-        fail(409, "TRASH_EXPIRED", "投递回收期7天已结束，无法恢复");
+        fail(409, "TRASH_EXPIRED", "投递回收期30天已结束，无法恢复");
     };
     store.afterOperation = (op, response) => {
       previousAfter?.(op, response);
       if (op.type === "delete")
         this.db
           .prepare("INSERT OR IGNORE INTO original_trash VALUES(?,?)")
-          .run(op.id, this.now() + 7 * day);
+          .run(op.id, this.now() + 30 * day);
       if (["restore", "purge"].includes(op.type))
         this.db.prepare("DELETE FROM original_trash WHERE packet=?").run(op.id);
     };
-    if (safety) new TenantSafety(store, safety.ledger, safety.account, safety);
-    else if (
-      store.meta("tenant_safety") ||
-      this.db.prepare("SELECT 1 FROM original_safety_checkpoint").get()
-    )
-      throw Error("TENANT_SAFETY_REQUIRED");
     this.timer = setInterval(() => {
       try {
         this.sweep();
@@ -210,7 +201,6 @@ export class OriginalStore {
     return r;
   }
   transaction(fn) {
-    if (this.store.safety) return this.store.safety.transaction(fn);
     if (this.db.isTransaction) return fn();
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -566,6 +556,20 @@ export class OriginalStore {
       .all(...(packetId === undefined ? [cursor] : [cursor, packetId, ...ids]));
     const hasMore = rows.length > 100,
       page = rows.slice(0, 100);
+    const packets = new Set(page.map((f) => f.packet));
+    const records = new Map();
+    if (packets.size) {
+      const placeholders = Array.from(packets, () => "?").join(",");
+      for (const row of this.db.prepare(
+        `SELECT id,data,deleted_at FROM sync_records WHERE id IN (${placeholders})`,
+      ).all(...packets)) {
+        const attachments = JSON.parse(row.data || "{}")?.attachments || [];
+        records.set(row.id, {
+          deletedAt: row.deleted_at,
+          files: new Map(attachments.map((a) => [a.id, a])),
+        });
+      }
+    }
     return {
       contractVersion: 1,
       ...this.usage(),
@@ -585,23 +589,18 @@ export class OriginalStore {
         version: f.version,
         expiresAt: f.expires,
         cleanupAt: f.cleanup,
-        packetDeleted: !!this.store.record(f.packet)?.deletedAt,
-        attachmentDeleted: !!this.store
-          .record(f.packet)
-          ?.data?.attachments?.find((a) => a.id === f.id)?.deletedAt,
-        unlinked: !this.store
-          .record(f.packet)
-          ?.data?.attachments?.some((a) => a.id === f.id),
+        packetDeleted: !!records.get(f.packet)?.deletedAt,
+        attachmentDeleted: !!records.get(f.packet)?.files.get(f.id)?.deletedAt,
+        unlinked: !records.get(f.packet)?.files.has(f.id),
         remind:
           f.state === "legacy_pending_notice" ||
           (f.mode === "retained" &&
             !["deleted", "cleaned"].includes(f.state) &&
             this.now() >= f.expires - 7 * day),
         available:
-          this.store.record(f.packet)?.deletedAt ||
-          !this.store
-            .record(f.packet)
-            ?.data?.attachments?.some((a) => a.id === f.id && !a.deletedAt) ||
+          records.get(f.packet)?.deletedAt ||
+          !records.get(f.packet)?.files.has(f.id) ||
+          records.get(f.packet)?.files.get(f.id)?.deletedAt ||
           ["deleted", "cleaned"].includes(f.state)
             ? false
             : f.mode === "temporary"
@@ -716,8 +715,6 @@ export class OriginalStore {
   }
   sweep() {
     if (this.db.isTransaction) return;
-    if (this.store.safety && !this.store.safety.active)
-      return this.store.safety.transaction(() => this.sweepLocked());
     return this.sweepLocked();
   }
   sweepLocked() {

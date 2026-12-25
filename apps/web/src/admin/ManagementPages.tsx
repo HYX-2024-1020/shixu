@@ -59,7 +59,6 @@ export function TasksPage({ api }: { api: AdminApi }) {
       setPage(1);
       setSelected(null);
       setPending(null);
-      setLimit(null);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -78,11 +77,6 @@ export function TasksPage({ api }: { api: AdminApi }) {
       detail.current?.focus({ preventScroll: true });
     }
   }, [selected]);
-  const [limit, setLimit] = useState<{
-    id: string;
-    minutes: string;
-    reason: string;
-  } | null>(null);
   const { state, retry } = useAsyncData(
     () => api.listTasks({ keyword, status, page, pageSize: 20 }),
     [api, keyword, status, page],
@@ -183,7 +177,6 @@ export function TasksPage({ api }: { api: AdminApi }) {
                         onClick={() => {
                           setSelected(t);
                           setPending(null);
-                          setLimit(null);
                           setError("");
                         }}
                       >
@@ -269,95 +262,6 @@ export function TasksPage({ api }: { api: AdminApi }) {
               ? "未采集"
               : formatMicroYuan(selected.costMicro)}
           </p>
-          {selected.limitReview && api.extendTaskLimit && (
-            <Button
-              onClick={() => {
-                setError("");
-                setPending(null);
-                setLimit({
-                  id: newOperationId(),
-                  minutes: String(
-                    Math.ceil((selected.limitSeconds || 1800) / 60) + 30,
-                  ),
-                  reason: "",
-                });
-              }}
-            >
-              核对并延长累计时限
-            </Button>
-          )}
-          <ConfirmDialog
-            inline
-            open={!!limit}
-            title="延长累计执行时限"
-            subject={`账号 ${selected.username} 的当前任务`}
-            impact="只延长这份投递的累计执行上限；可能允许用户随后主动继续付费处理。"
-            consequence="不清累计调用、活跃时间、消费或unknown，不解除其他安全门禁，也不自动继续任务。"
-            busy={busy}
-            error={error}
-            onCancel={() => setLimit(null)}
-            onConfirm={async () => {
-              if (!limit || !selected.limitReview) return;
-              if (!limit.reason.trim()) {
-                setError("请填写核对与调整原因");
-                return;
-              }
-              const seconds = Number(limit.minutes) * 60;
-              if (!Number.isSafeInteger(seconds) || seconds <= 0) {
-                setError("请输入有效的累计分钟数");
-                return;
-              }
-              setBusy(true);
-              try {
-                await api.extendTaskLimit!(
-                  selected.id,
-                  {
-                    newLimitSeconds: seconds,
-                    reason: limit.reason.trim(),
-                    ...selected.limitReview,
-                  },
-                  limit.id,
-                );
-                setLimit(null);
-                setSelected(null);
-                retry();
-              } catch (e) {
-                setError(e instanceof Error ? e.message : "时限调整失败");
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            <Field label="新的累计上限（分钟，最多1440）">
-              <input
-                value={limit?.minutes || ""}
-                disabled={busy}
-                onChange={(e) =>
-                  limit &&
-                  setLimit({
-                    ...limit,
-                    id: newOperationId(),
-                    minutes: e.target.value,
-                  })
-                }
-              />
-            </Field>
-            <Field label="核对与调整原因">
-              <input
-                maxLength={200}
-                value={limit?.reason || ""}
-                disabled={busy}
-                onChange={(e) =>
-                  limit &&
-                  setLimit({
-                    ...limit,
-                    id: newOperationId(),
-                    reason: e.target.value,
-                  })
-                }
-              />
-            </Field>
-          </ConfirmDialog>
           <p>
             更新时间：
             {selected.updatedAt
@@ -370,7 +274,6 @@ export function TasksPage({ api }: { api: AdminApi }) {
               disabled={busy}
               onClick={() => {
                 setError("");
-                setLimit(null);
                 setPending({
                   task: selected,
                   action: a,
@@ -386,7 +289,6 @@ export function TasksPage({ api }: { api: AdminApi }) {
             onClick={() => {
               setSelected(null);
               setPending(null);
-              setLimit(null);
             }}
           >
             关闭详情
@@ -407,7 +309,7 @@ export function TasksPage({ api }: { api: AdminApi }) {
             consequence={
               pending?.action === "stop"
                 ? "丢弃未完成块和未发布展示草稿；有效已付费块及已收下事项、费用记录保留。"
-                : "保留进度和费用，不能解除账号暂停、费用不明、资料与累计时间安全门禁。暂停后须主动继续。"
+                : "保留进度和费用，不能解除账号暂停、资料和累计时间限制。暂停后须主动继续。"
             }
             busy={busy}
             error={error}
@@ -468,10 +370,10 @@ export function BudgetPanel({ api }: { api: AdminApi }) {
           </p>
           <p>
             今日消费 {formatMicroYuan(state.data.daySpentMicro)} · 本月消费{" "}
-            {formatMicroYuan(state.data.monthSpentMicro)} · 在途及费用不明风险{" "}
+            {formatMicroYuan(state.data.monthSpentMicro)} · 在途预留{" "}
             {formatMicroYuan(state.data.riskMicro)}
           </p>
-          <p>北京时间零点切换日/月；未核对风险跨期保留。账本金额为平台估算。</p>
+          <p>北京时间零点切换日/月；在途预留跨期保留。未返回用量的调用仅记日志。</p>
           <Button
             onClick={() => {
               setDaily(String(state.data.dailyMicro / 1000000));
@@ -494,8 +396,8 @@ export function BudgetPanel({ api }: { api: AdminApi }) {
         open={!!pending}
         title="调整全站预算"
         subject="全站账号的新付费派发"
-        impact="立即按新上限校验后续调用；低于当前消费和风险时暂停新调用。"
-        consequence="不撤销已发费用、不清消费和风险，不自动继续旧任务。追加用户额度仍受全站预算限制。"
+        impact="立即按新上限校验后续调用；低于当前消费和在途预留时暂停新调用。"
+        consequence="不撤销已发费用、不清消费和在途预留，不自动继续旧任务。追加用户额度仍受全站预算限制。"
         busy={busy}
         error={error}
         onCancel={() => setPending("")}

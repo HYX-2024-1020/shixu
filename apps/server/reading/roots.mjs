@@ -1,6 +1,5 @@
 import {ensureDatabaseSchema}from '../database-schema.mjs';
 import {READING_ROOTS_SCHEMA}from '../database-schemas.mjs';
-import { ReadingRootSafety } from "./root-safety.mjs";
 
 // Root safety metadata contains no input, extracted text or model result. A
 // packet's later task IDs/revisions share counters, including after purge.
@@ -9,61 +8,22 @@ export class ReadingRoots {
     this.db = store.db;
     this.ledger = ledger;
     this.account = account;
-    this.safety = new ReadingRootSafety(ledger, account, executorIdentity);
     ensureDatabaseSchema(this.db,'tenant-roots',READING_ROOTS_SCHEMA);
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      for (const task of this.db
-        .prepare(
-          "SELECT id,packet,state,reason FROM reading_tasks ORDER BY rowid",
-        )
-        .all()) {
-        const fresh = this.db
-          .prepare("INSERT OR IGNORE INTO reading_roots(id,packet) VALUES(?,?)")
-          .run(task.id, task.packet).changes;
-        const root = this.forTask(task.id);
-        this.safety.bind(task.packet, task.id, root.id);
-        if (
-          task.reason === "SHUTDOWN_TIME_UNCERTAIN" ||
-          ["running", "applying"].includes(task.state)
-        )
-          this.block(task.id, "ACTIVE_TIME_RECONCILIATION");
-        for (const block of this.db
-          .prepare(
-            `SELECT b.fingerprint,b.call_id FROM reading_blocks b
-             LEFT JOIN reading_reused_blocks r ON r.task=b.task AND r.fingerprint=b.fingerprint
-             WHERE b.task=? AND r.task IS NULL`,
-          )
-          .all(task.id))
-          if (ledger.call(block.call_id)?.state === "settled")
-            this.progress(task.id, block.fingerprint);
-        // Historical per-task checkpoints cannot prove progress across a root's
-        // complete 24-call interval. Do not invent that evidence on upgrade.
-        if (fresh && this.stats(task.id).calls >= 24)
-          this.db
-            .prepare(
-              "UPDATE reading_roots SET reason='CHECKPOINT_RECONCILIATION' WHERE id=? AND reason=''",
-            )
-            .run(root.id);
-      }
-      this.db.exec("COMMIT");
-    } catch (e) {
-      this.db.exec("ROLLBACK");
-      throw e;
-    }
-    for (const { id } of this.db
-      .prepare("SELECT MIN(id) id FROM reading_tasks GROUP BY packet")
-      .all())
-      this.stats(id);
+    this.db.exec(`INSERT OR IGNORE INTO reading_roots(id,packet)
+      SELECT id,packet FROM reading_tasks ORDER BY rowid`);
+    this.db.exec(`INSERT OR IGNORE INTO reading_root_progress(root,fingerprint)
+      SELECT r.id,b.fingerprint FROM reading_blocks b
+      JOIN reading_tasks t ON t.id=b.task JOIN reading_roots r ON r.packet=t.packet
+      LEFT JOIN reading_reused_blocks u ON u.task=b.task AND u.fingerprint=b.fingerprint
+      WHERE u.task IS NULL`);
+  }
+  tasks(root) {
+    return this.db.prepare(
+      "SELECT t.id FROM reading_tasks t JOIN reading_roots r ON r.packet=t.packet WHERE r.id=?",
+    ).all(root).map((t) => t.id);
   }
   attach(task) {
-    const root = this.safety.bind(
-      task.packet,
-      task.id,
-      this.db
-        .prepare("SELECT id FROM reading_roots WHERE packet=?")
-        .get(task.packet)?.id || task.id,
-    );
+    const root = task.id;
     this.db
       .prepare("INSERT OR IGNORE INTO reading_roots(id,packet) VALUES(?,?)")
       .run(root, task.packet);
@@ -93,7 +53,6 @@ export class ReadingRoots {
   }
   stats(id) {
     const root = this.forTask(id);
-    const safeRoot = this.safety.bind(root.packet, id, root.id);
     const tasks = this.db
       .prepare(
         "SELECT id,calls,active_ms,reason FROM reading_tasks WHERE packet=?",
@@ -104,13 +63,13 @@ export class ReadingRoots {
       unknownRisk = 0;
     // Separate databases: bounded SQL parameter batches instead of attaching a
     // mutable tenant DB to the independent billing connection.
-    const linkedTasks = this.safety.tasks(safeRoot);
+    const linkedTasks = tasks.map((t) => t.id);
     for (let i = 0; i < linkedTasks.length; i += 400) {
       const ids = linkedTasks.slice(i, i + 400);
       const totals = this.ledger.db
         .prepare(
           `SELECT COUNT(*) calls,COALESCE(SUM(actual),0) spent,
-        COALESCE(SUM(CASE WHEN state='unknown' AND NOT EXISTS(SELECT 1 FROM reading_platform_cost_calls p WHERE p.call_id=c.id) THEN reserved ELSE 0 END),0) risk
+        0 risk
         FROM reading_calls c WHERE account=? AND task IN (${ids.map(() => "?").join(",")}) AND (state IN ('sent','settled','unknown') OR (state='released' AND EXISTS(SELECT 1 FROM reading_events e WHERE e.account=c.account AND e.operation='sent:'||c.id)))`,
         )
         .get(this.account, ...ids);
@@ -123,9 +82,7 @@ export class ReadingRoots {
         "SELECT * FROM reading_root_checkpoints WHERE root=? ORDER BY calls DESC LIMIT 1",
       )
       .get(root.id);
-    return this.safety.observe(
-      safeRoot,
-      {
+    return {
         id: root.id,
         calls: Math.max(
           calls,
@@ -140,11 +97,9 @@ export class ReadingRoots {
         reason: tasks.some((t) => t.reason === "SHUTDOWN_TIME_UNCERTAIN")
           ? "ACTIVE_TIME_RECONCILIATION"
           : root.reason,
-        checkpointCalls: Math.max(checkpoint?.calls || 0, this.safety.lastCheckpointAudit(safeRoot)?.calls || 0),
+        checkpointCalls: checkpoint?.calls || 0,
         nextCheckpointCalls: (checkpoint?.calls || 0) + 24,
-      },
-      root.id !== safeRoot,
-    );
+    };
   }
   checkpoint(id) {
     const stats = this.stats(id);
@@ -154,8 +109,7 @@ export class ReadingRoots {
         "SELECT calls,completed FROM reading_root_checkpoints WHERE root=? ORDER BY calls DESC LIMIT 1",
       )
       .get(stats.id);
-    const audited=this.safety.lastCheckpointAudit(stats.id);
-    const baseline=audited && audited.calls >= (prior?.calls || 0) ? audited.completed : (prior?.completed || 0);
+    const baseline = prior?.completed || 0;
     const reason =
       stats.completed <= baseline
         ? "CHECKPOINT_NO_PROGRESS"

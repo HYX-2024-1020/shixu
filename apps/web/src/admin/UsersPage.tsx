@@ -516,14 +516,9 @@ export function UsersPage({ api }: { api: AdminApi }) {
                   </div>
                 </div>
                 <p className="wallet-note">
-                  费用不明风险预留：
-                  {formatMicroYuan(detail.unknownRiskMicro || 0)}。余额 =
-                  累计额度 − 已消费 − 在途预留 − 费用不明风险。
+                  余额 = 累计额度 − 已消费 − 在途预留。
                 </p>
 
-                {!!detail.platformCoveredRiskMicro && <p className="wallet-note">
-                  平台已承担、供应商账单待核对：¥{((detail.platformCoveredRiskMicro || 0) / 1e6).toFixed(6)}。不再冻结此账号额度，后续不向用户补扣。
-                </p>}
 
                 {resetResult && (
                   <p className="login-notice" role="status">
@@ -603,7 +598,7 @@ export function UsersPage({ api }: { api: AdminApi }) {
                   consequence={
                     action?.kind === "ai" && action.pause
                       ? "暂停保留全部进度，可随时恢复；不影响其他账号。"
-                      : "旧任务由用户主动继续；保留已消费记录和费用不明预留。"
+                      : "旧任务由用户主动继续；保留已消费记录和在途预留。"
                   }
                   confirmLabel={
                     action?.kind === "ai" && action.pause
@@ -774,7 +769,7 @@ export function UsersPage({ api }: { api: AdminApi }) {
                   detail.recentAudit.map((a) => (
                     <div key={a.id} className="audit-row">
                       <div className="meta">
-                        {a.action === "platform-cost-cover" ? "平台承担未知费用并结案" : a.action}
+                        {a.action}
                         <span className="sub">{a.detail}</span>
                         <span className="op">
                           {formatBeijingTime(a.at)} · {a.actor} ·{" "}

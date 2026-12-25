@@ -14,7 +14,6 @@ import { SyncError } from "./sync-store.mjs";
 import { createServerAI } from "./sync-provider.mjs";
 import { createReadingRoutes } from "./reading/routes.mjs";
 import { AccountsV4 } from "./accounts-v4.mjs";
-import { AccountSafety } from "./account-safety.mjs";
 import { OriginalStore, originalMemoryPool } from "./originals.mjs";
 import { acquireDataLease, resolveDataVersion } from "./data-versions.mjs";
 
@@ -61,7 +60,14 @@ function parse(req, bytes) {
 // SQLite file, including its records, cursors, blobs, idempotency log and jobs.
 export function createMultiUserService(options) {
   const lease = acquireDataLease(options.directory, "runtime"),
-    cleanup = [];
+    cleanup = [() => lease.release()];
+  function abortStartup() {
+    const errors = [];
+    while (cleanup.length) {
+      try { cleanup.pop()(); } catch (e) { errors.push(e); }
+    }
+    if (errors.length) throw new AggregateError(errors, "STARTUP_CLEANUP_FAILED");
+  }
   try {
     const selected = resolveDataVersion(lease, {
       ledgerPath: options.reading?.ledger?.db.location() || undefined,
@@ -81,6 +87,7 @@ export function createMultiUserService(options) {
     });
     return {
       ...service,
+      abortStartup,
       dataVersion: selected.version,
       async quiesce() {
         await new Promise((done, reject) =>
@@ -91,17 +98,7 @@ export function createMultiUserService(options) {
       },
     };
   } catch (error) {
-    let safelyClosed = true;
-    for (const close of cleanup.reverse()) {
-      try {
-        close();
-      } catch (closeError) {
-        if (!/database is not open/i.test(closeError.message))
-          safelyClosed = false;
-      }
-    }
-    if (safelyClosed) lease.release();
-    else error.dataLeaseRetained = true;
+    try { abortStartup(); } catch (cause) { error.cleanupError = cause; }
     throw error;
   }
 }
@@ -171,51 +168,8 @@ function createAccountService(
     throw Error("AUTH_V4_REQUIRED");
   }
   const originalPool = originalMemoryPool();
-  if (reading?.requireReconciledAccounts) {
-    const hasGrantIntents = !!registry.db.prepare("SELECT 1 FROM sqlite_master WHERE name='account_grant_intents'").get();
-    for (const row of registry.db.prepare(`SELECT id FROM accounts WHERE
-      EXISTS(SELECT 1 FROM bindings WHERE user_id=accounts.id) OR
-      EXISTS(SELECT 1 FROM ai_usage WHERE user_id=accounts.id)`,
-      )
-      .all()) {
-      const oldUsage = registry.db
-        .prepare("SELECT 1 FROM ai_usage WHERE user_id=? LIMIT 1")
-        .get(row.id);
-      const imported = reading.ledger.db
-        .prepare("SELECT 1 FROM reading_legacy_accounts WHERE account=?")
-        .get(row.id);
-      const wallet = reading.ledger.db
-        .prepare("SELECT 1 FROM reading_wallets WHERE account=?")
-        .get(row.id);
-      const newRegistration =
-        hasGrantIntents &&
-        registry.db
-          .prepare("SELECT 1 FROM account_grant_intents WHERE account=?")
-          .get(row.id);
-      if ((oldUsage && !imported) || (!wallet && !newRegistration))
-        throw Error("LEGACY_RECONCILIATION_REQUIRED");
-    }
-  }
   const credentials = reading?.credentials ? new AccountsV4(registry) : null;
   if(credentials)startupCleanup.push(()=>credentials.close());
-  if (reading?.accountSafety) {
-    if (!credentials) throw Error("ACCOUNT_SAFETY_CREDENTIALS_REQUIRED");
-    new AccountSafety(registry, reading.ledger, {
-      baselineHash: reading.trustedAccountBaseline,
-    });
-  } else if (
-    registry.db.prepare("SELECT 1 FROM account_safety_checkpoint").get() ||
-    (reading?.ledger.db
-      .prepare(
-        "SELECT 1 FROM sqlite_master WHERE name='account_safety_intents'",
-      )
-      .get() &&
-      reading.ledger.db
-        .prepare("SELECT 1 FROM account_safety_intents LIMIT 1")
-        .get())
-  ) {
-    throw Error("ACCOUNT_SAFETY_REQUIRED");
-  }
   if (credentials)
     for (const intent of registry.db
       .prepare("SELECT account FROM account_grant_intents")
@@ -270,22 +224,8 @@ function createAccountService(
   function tenant(userId, includeDisabledMetadata = false) {
     if (tenants.has(userId)) {
       const service = tenants.get(userId);
-      service.store.safety?.assert();
       return service;
     }
-    if (
-      reading &&
-      !reading.tenantSafety &&
-      reading.ledger.db
-        .prepare(
-          "SELECT 1 FROM sqlite_master WHERE name='tenant_safety_intents'",
-        )
-        .get() &&
-      reading.ledger.db
-        .prepare("SELECT 1 FROM tenant_safety_intents WHERE account=? LIMIT 1")
-        .get(userId)
-    )
-      throw Error("TENANT_SAFETY_REQUIRED");
     // IDs originate exclusively from our registry, never from a URL/body.
     if (!/^[a-f0-9-]{36}$/.test(userId))
       throw Error("Invalid internal account ID");
@@ -293,26 +233,11 @@ function createAccountService(
     // This does not authorize their devices or resume their queued work.
     let account;
     if (includeDisabledMetadata) {
-      registry.safety?.assert();
       const row=registry.db.prepare("SELECT id,enabled,limits FROM accounts WHERE id=?").get(userId);
       if(!row)throw Error("Invalid internal account ID");
       account={id:row.id,limits:JSON.parse(row.limits),disabled:!row.enabled};
     } else account = registry.account(userId);
     const database = join(directory, "users", userId, "workspace.sqlite");
-    if (reading?.tenantSafety && !existsSync(database)) {
-      const ledger = reading.ledger.db;
-      const hasHistory = ledger.prepare(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tenant_safety_intents'",
-      ).get() && ledger.prepare(
-        "SELECT 1 FROM tenant_safety_intents WHERE account=? LIMIT 1",
-      ).get(userId);
-      if (hasHistory)
-        throw new SyncError(
-          503,
-          "TENANT_RESTORE_REQUIRED",
-          "账号仍保留，资料库缺失，请联系维护者恢复",
-        );
-    }
     const wrap =
       (fn) =>
       async (...args) => {
@@ -403,15 +328,6 @@ function createAccountService(
       new OriginalStore(service.store, {
         pool: originalPool,
         ...reading.originals,
-        ...(reading.tenantSafety
-          ? {
-              safety: {
-                ledger: reading.ledger,
-                account: userId,
-                baselineHash: reading.trustedTenantBaselines?.[userId],
-              },
-            }
-          : {}),
       });
     readingRoutes?.attach(userId, service.store, { resume: !account.disabled });
     tenants.set(userId, service);

@@ -40,7 +40,6 @@ export class ReadingRemainders {
         review.expectedGeneration !== parent.generation || review.expectedRevision !== parent.input_revision ||
         review.expectedMaintenanceOperation !== this.e.maintenanceOperation(parentId)) fail("STALE_TASK");
     if (this.child(parentId)) fail("REMAINDER_EXISTS");
-    this.e.windows.safety.assertRoot(parentId);
     if (!this.db.prepare("SELECT 1 FROM reading_publications WHERE task=?").get(parentId)) fail("SAFETY_RECONCILIATION");
     const previous = this.info(parent);
     const excluded = new Set(previous?.excluded || []);

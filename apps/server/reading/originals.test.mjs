@@ -393,7 +393,7 @@ test("upload reservation and bounded shared memory expire without retaining byte
     f.close();
   }
 });
-test("new packet trash is seven days, restore cannot revive expired originals, item state and old trash keep separate lifetimes", () => {
+test("new packet trash is thirty days, restore cannot revive expired originals, item state and old trash keep separate lifetimes", () => {
   const f = fixture();
   try {
     f.put("packet", {
@@ -402,11 +402,11 @@ test("new packet trash is seven days, restore cannot revive expired originals, i
       itemState: { one: { deletedAt: "2026-10-28T00:00:00Z" } },
     });
     f.put("packet", undefined, "delete");
-    f.clock.at += 6 * day;
+    f.clock.at += 29 * day;
     f.put("packet", undefined, "restore");
     assert.ok(f.store.record("packet").data.itemState.one.deletedAt);
     f.put("packet", undefined, "delete");
-    f.clock.at += 7 * day;
+    f.clock.at += 30 * day;
     assert.throws(
       () => f.put("packet", undefined, "restore"),
       (e) => e.code === "TRASH_EXPIRED",

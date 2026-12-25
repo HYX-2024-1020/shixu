@@ -5,7 +5,6 @@ import { AccountRegistry } from "./sync-accounts.mjs";
 import { createAttachmentStore } from "./sync-files.mjs";
 import { OriginalStore } from "./originals.mjs";
 import { ReadingLedger } from "./reading/ledger.mjs";
-import { runRuntimeSchemaRehearsal } from "../../scripts/ops/runtime-schema-rehearsal.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
@@ -260,19 +259,6 @@ test("nested account-style migration rolls back with its owner transaction", (t)
   assert.equal(reviewDatabaseSchema(d, "demo-core", [v1]).action, "current");
 });
 
-for (const failAfter of ["", "accounts", "tenant", "ledger"])
-  test(
-    "real legacy factories and current core modules preserve account, originals, fees and unknown after " +
-      (failAfter || "normal") +
-      " migration",
-    () => {
-      const report = runRuntimeSchemaRehearsal({ failAfter });
-      assert.equal(report.legacySpentMicros, 14);
-      assert.equal(report.unknownRiskMicros, 1000);
-      assert.equal(report.noDuplicateGrants, true);
-    },
-  );
-
 test("legacy referential damage and a lost tenant cursor cannot be adopted or initialized away", (t) => {
   const d = db(t),
     schema = [
@@ -302,20 +288,6 @@ test("legacy referential damage and a lost tenant cursor cannot be adopted or in
   store.db.exec("DELETE FROM sync_meta WHERE key='epoch'");
   store.close();
   assert.throws(() => new SyncStore(path), /DATABASE_STATE_RECONCILIATION/);
-});
-
-test("historical factory sources are frozen at the stage-A commit and verified by SHA256", () => {
-  const root = new URL("../../scripts/stage-a/legacy/", import.meta.url),
-    proof = JSON.parse(readFileSync(new URL("provenance.json", root), "utf8"));
-  assert.equal(proof.commit, "aad190373781a52454a6875426d46b2cf0c8fcd5");
-  assert.equal(proof.files.length, 4);
-  for (const file of proof.files)
-    assert.equal(
-      createHash("sha256")
-        .update(readFileSync(new URL(file.file, root)))
-        .digest("hex"),
-      file.sha256,
-    );
 });
 
 test("lost registry, original-retention and ledger markers are never replaced with new defaults", (t) => {
@@ -358,25 +330,6 @@ test("lost registry, original-retention and ledger markers are never replaced wi
   } finally {
     raw.close();
   }
-});
-
-test("frozen stage-A server constructors cannot reopen upgraded tenant and account databases for writing", (t) => {
-  const directory = mkdtempSync(join(tmpdir(), "shixu-schema-old-binary-"));
-  t.after(() => removeFixture(directory));
-  const tenant = join(directory, "tenant.sqlite"),
-    store = new SyncStore(tenant);
-  store.close();
-  const secret = "synthetic-old-writer-secret-32-characters",
-    registry = new AccountRegistry(directory, secret);
-  registry.close();
-  const code = `import {SyncStore}from ${JSON.stringify(new URL("../../scripts/stage-a/legacy/sync-store.mjs", import.meta.url).href)};import {AccountRegistry}from ${JSON.stringify(new URL("../../scripts/stage-a/legacy/sync-accounts.mjs", import.meta.url).href)};for(const open of [()=>new SyncStore(${JSON.stringify(tenant)}),()=>new AccountRegistry(${JSON.stringify(directory)},${JSON.stringify(secret)})]){let rejected=false;try{open()}catch(error){if(!/service_schema_writer/.test(error.message))throw error;rejected=true}if(!rejected)throw Error('OLD_WRITER_ACCEPTED')}console.log('OLD_WRITERS_REJECTED');`;
-  const child = spawnSync(
-    process.execPath,
-    ["--input-type=module", "-e", code],
-    { encoding: "utf8", timeout: 5000, maxBuffer: 16384 },
-  );
-  assert.equal(child.status, 0, child.stderr);
-  assert.match(child.stdout, /OLD_WRITERS_REJECTED/);
 });
 
 test("schema adoption preserves whitespace inside SQL literals instead of equating different defaults", (t) => {

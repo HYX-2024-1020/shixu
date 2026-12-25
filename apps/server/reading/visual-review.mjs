@@ -188,7 +188,7 @@ export class ReadingVisualReview {
         "SELECT * FROM reading_visual_proofs WHERE account=? AND task=? AND fingerprint=?",
       )
       .get(this.e.account, task, fingerprint);
-    if(proof)this.ledger.receipts.assertUsable(proof.call_id);return proof;
+    return proof;
   }
   publishable(task) {
     return this.db
@@ -250,7 +250,7 @@ export class ReadingVisualReview {
       proof.result_hash !== sha256(block.result) ||
       call.task !== proof.task ||
       call.block !== proof.fingerprint ||
-      !this.e.roots.safety.tasks(root.id).includes(call.task)
+      !this.e.roots.tasks(root.id).includes(call.task)
     )
       fail();
     return proof;
@@ -328,7 +328,7 @@ export class ReadingVisualReview {
       proof.call_id !== call.id ||
       proof.result_hash !== sha256(row.result) ||
       proof.upstream !== row.upstream ||
-      !this.e.roots.safety
+      !this.e.roots
         .tasks(this.e.roots.stats(task.id).id)
         .includes(call.task)
     )
@@ -336,7 +336,6 @@ export class ReadingVisualReview {
     return validateVisualReview(JSON.parse(row.result), job.claims);
   }
   certify(task, upstream, fingerprint, callId, result) {
-    this.ledger.receipts.assertUsable(callId);
     const call = this.ledger.call(callId),
       prior = this.proof(task.id, fingerprint),
       resultHash = hash(result);
@@ -523,18 +522,10 @@ export class ReadingVisualReview {
             );
           } catch (error) {
             if (this.e.finalSnapshots) return this.e.get(task.id);
-            this.ledger.captureUnknownReceipt(callId,error?.receipt);
             this.ledger.unknown(callId);
-            throw Error("UNKNOWN_COST");
+            throw error;
           }
           if (this.e.finalSnapshots) return this.e.get(task.id);
-          try {
-            validateUsage(response.usage);
-          } catch {
-            this.ledger.captureUnknownReceipt(callId,response.receipt);
-            this.ledger.unknown(callId);
-            throw Error("UNKNOWN_COST");
-          }
           if (!this.e.current(task)) {
             this.ledger.settle(callId, response.usage,response.receipt);
             return this.e.get(task.id);

@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AccountRegistry } from "./sync-accounts.mjs";
 import { AccountsV4 } from "./accounts-v4.mjs";
-import { AccountSafety } from "./account-safety.mjs";
 import { ReadingLedger } from "./reading/ledger.mjs";
 import { AdminBackend } from "./admin-backend.mjs";
 import { SyncStore } from "./sync-store.mjs";
@@ -124,7 +123,6 @@ async function fixture(t) {
   );
   const ledger = new ReadingLedger(join(root, "ledger.sqlite"));
   const credentials = new AccountsV4(registry);
-  new AccountSafety(registry, ledger);
   const users = [];
   for (let i = 0; i < 2; i++) {
     const invite = registry.generate(1)[0],
@@ -275,7 +273,6 @@ test("management revocation and password reset use independent account safety; t
   );
   assert.equal(credentials.passwordResetState(a.id), null);
   assert.deepEqual(ledger.wallet(a.id), wallet);
-  registry.safety.assert();
 });
 test("daily/monthly budgets persist with immutable audit and carry unresolved risk across Beijing boundaries", () => {
   let now = Date.parse("2026-11-30T15:59:59Z");
@@ -285,7 +282,6 @@ test("daily/monthly budgets persist with immutable audit and carry unresolved ri
     ledger.grantInitial("account");
     ledger.changeBudget(50000000, 100, "合成上限", "budget-change", "operator");
     const reserve = (id, amount) => {
-      ledger.legacy.approve("account", id, 1);
       return ledger.reserve({
         callId: id,
         account: "account",
@@ -299,12 +295,14 @@ test("daily/monthly budgets persist with immutable audit and carry unresolved ri
     };
     reserve("first", 80);
     ledger.sent("first");
-    ledger.unknown("first");
     assert.throws(() => reserve("second", 21), /SITE_MONTH_BUDGET/);
     now += 2000;
     assert.equal(ledger.budget().monthSpentMicro, 0);
     assert.equal(ledger.budget().riskMicro, 80);
     assert.throws(() => reserve("third", 21), /SITE_MONTH_BUDGET/);
+    ledger.unknown("first");
+    assert.equal(ledger.budget().riskMicro, 0);
+    assert.equal(reserve("fourth", 21).state, "reserved");
     assert.throws(
       () =>
         ledger.changeBudget(

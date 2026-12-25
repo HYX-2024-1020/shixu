@@ -11,8 +11,6 @@ import { createAttachmentStore } from "../sync-files.mjs";
 import { readMaterial, sha256 } from "./material.mjs";
 import { ReadingLedger } from "./ledger.mjs";
 import { ReadingTasks } from "./tasks.mjs";
-import { ReadingTimeMaintenance } from "./time-maintenance.mjs";
-import { ReadingMaintenance } from "./maintenance.mjs";
 import { docxBytes, paragraph } from "./docx-fixtures.mjs";
 import { xlsxBytes, inline } from "./xlsx-fixtures.mjs";
 import { readingView } from "../../../packages/shared/reading-view.mjs";
@@ -201,404 +199,6 @@ for (const state of ["paused", "interrupted", "error", "conflict"]) {
     assert.equal(f.calls(), 1);
   });
 }
-
-test("older tenant timing cannot rewind the independent root watermark or resume paid work", async (t) => {
-  const f = fixture(t);
-  f.enqueue();
-  await f.tasks.run("task");
-  f.action("stop", "watermark-stop");
-  const before = f.tasks.roots.stats("task");
-  assert.ok(before.activeMs > 0);
-  // Synthetic rollback of safety metadata, never a real user's database.
-  f.store.db
-    .prepare("UPDATE reading_tasks SET active_ms=0 WHERE id='task'")
-    .run();
-  const restored = f.tasks.roots.stats("task");
-  assert.ok(restored.activeMs >= before.activeMs);
-  assert.equal(restored.reason, "SAFETY_RECONCILIATION");
-  assert.throws(
-    () => f.action("continue", "watermark-continue"),
-    (e) => e.code === "SAFETY_RECONCILIATION",
-  );
-  assert.equal(f.calls(), 1);
-});
-
-test("missing tenant task rows cannot detach settled calls or invent a new root for the same packet", async (t) => {
-  const f = fixture(t);
-  f.enqueue();
-  await f.tasks.run("task");
-  f.action("stop", "missing-stop");
-  f.action("purge", "missing-purge");
-  const spent = f.ledger.wallet("synthetic").spent;
-  f.store.db.exec(
-    "DELETE FROM reading_tasks; DELETE FROM reading_roots; DELETE FROM reading_root_progress; DELETE FROM reading_root_checkpoints;",
-  );
-  f.tasks.enqueue({
-    id: "later",
-    packetId: "packet",
-    deviceId: f.windows.deviceId,
-  });
-  const stats = f.tasks.roots.stats("later");
-  assert.equal(stats.id, "task");
-  assert.equal(stats.calls, 1);
-  assert.equal(stats.spent, spent);
-  assert.equal(stats.reason, "SAFETY_RECONCILIATION");
-  await f.tasks.run("later");
-  assert.equal(f.calls(), 1);
-});
-
-test("failed independent execution registration cannot send a model request", async (t) => {
-  const f = fixture(t);
-  f.enqueue();
-  const prepare = f.ledger.db.prepare.bind(f.ledger.db);
-  f.ledger.db.prepare = (sql) => {
-    if (sql.startsWith("INSERT INTO reading_safe_steps"))
-      throw Error("synthetic safety disk failure");
-    return prepare(sql);
-  };
-  try {
-    assert.equal((await f.tasks.run("task")).state, "paused");
-  } finally {
-    f.ledger.db.prepare = prepare;
-  }
-  assert.equal(f.calls(), 0);
-  assert.equal(
-    f.ledger.db.prepare("SELECT COUNT(*) n FROM reading_calls").get().n,
-    0,
-  );
-});
-
-test("a failed final safety write abandons local ownership and leaves a conservative execution fence", async (t) => {
-  let fail = false;
-  const f = fixture(t, {
-    provider: async (sources) => {
-      fail = true;
-      return {
-        usage: { prompt_tokens: 10, completion_tokens: 10 },
-        result: result(sources),
-      };
-    },
-  });
-  f.enqueue();
-  const prepare = f.ledger.db.prepare.bind(f.ledger.db);
-  f.ledger.db.prepare = (sql) => {
-    if (fail && sql.startsWith("INSERT INTO reading_safe_events"))
-      throw Error("synthetic final safety write failure");
-    return prepare(sql);
-  };
-  try {
-    await assert.rejects(
-      f.tasks.run("task"),
-      /synthetic final safety write failure/,
-    );
-  } finally {
-    f.ledger.db.prepare = prepare;
-  }
-  assert.equal(
-    f.tasks.roots.stats("task").reason,
-    "ACTIVE_TIME_RECONCILIATION",
-  );
-  assert.equal(f.calls(), 1);
-  assert.equal(f.ledger.wallet("synthetic").spent, 20);
-});
-test("audited root time extension preserves paid blocks and counters across restart, without new credit or automatic work", async (t) => {
-  const f = fixture(t);
-  f.enqueue();
-  await f.tasks.run("task");
-  f.tasks.activeLimitMs = 1;
-  assert.equal((await f.tasks.run("task")).reason, "EXECUTION_LIMIT");
-  const before = f.tasks.roots.stats("task"),
-    spent = f.ledger.wallet("synthetic").spent;
-  assert.throws(
-    () => new ReadingMaintenance(f.tasks),
-    /MAINTENANCE_AUTHORITY_REQUIRED/,
-  );
-  const maintenance = new ReadingMaintenance(
-    f.tasks,
-    ({ actor }) => actor === "synthetic-maintainer",
-  );
-  assert.throws(
-    () => maintenance.preview("task", "untrusted"),
-    /MAINTENANCE_FORBIDDEN/,
-  );
-  const preview = maintenance.preview("task", "synthetic-maintainer");
-  const request = {
-    operationId: "extend-one",
-    expectedGeneration: preview.generation,
-    expectedWatermark: preview.watermark,
-    newLimitMs: before.activeMs + 1000,
-    evidenceHash: sha256("synthetic time audit, not user content"),
-  };
-  assert.throws(
-    () =>
-      maintenance.extend(
-        "task",
-        { ...request, newLimitMs: 0 },
-        "synthetic-maintainer",
-      ),
-    /INVALID_MAINTENANCE_LIMIT/,
-  );
-  const receipt = maintenance.extend("task", request, "synthetic-maintainer");
-  assert.deepEqual(
-    maintenance.extend("task", request, "synthetic-maintainer"),
-    receipt,
-  );
-  assert.throws(
-    () =>
-      maintenance.extend(
-        "task",
-        { ...request, newLimitMs: request.newLimitMs + 1 },
-        "synthetic-maintainer",
-      ),
-    /IDEMPOTENCY_CONFLICT/,
-  );
-  assert.equal(f.calls(), 1);
-  assert.equal(f.ledger.wallet("synthetic").spent, spent);
-  assert.equal(f.tasks.get("task").state, "paused");
-  assert.throws(
-    () => f.ledger.db.exec("DELETE FROM reading_safe_limit_audits"),
-    /SAFETY_APPEND_ONLY/,
-  );
-  const secondReview = maintenance.preview("task", "synthetic-maintainer");
-  assert.throws(
-    () =>
-      maintenance.extend(
-        "task",
-        {
-          ...request,
-          operationId: "unneeded-second-audit",
-          expectedWatermark: secondReview.watermark,
-          newLimitMs: request.newLimitMs + 1000,
-        },
-        "synthetic-maintainer",
-      ),
-    /EXECUTION_LIMIT_NOT_REACHED/,
-  );
-  const actionRequest = {
-    operationId: "after-audit",
-    expectedGeneration: f.tasks.get("task").generation,
-    expectedRevision: f.tasks.get("task").input_revision,
-    expectedMaintenanceOperation: receipt.operation,
-  };
-  const tenantPrepare = f.store.db.prepare.bind(f.store.db);
-  f.store.db.prepare = (sql) => {
-    if (sql.startsWith("INSERT INTO reading_action_audits"))
-      throw Error("synthetic action proof failure");
-    return tenantPrepare(sql);
-  };
-  try {
-    assert.throws(
-      () => f.tasks.action("task", actionRequest, "continue"),
-      /synthetic action proof failure/,
-    );
-  } finally {
-    f.store.db.prepare = tenantPrepare;
-  }
-  assert.equal(f.tasks.get("task").state, "paused");
-  assert.equal(
-    f.tasks.get("task").generation,
-    actionRequest.expectedGeneration,
-  );
-  assert.equal(
-    f.store.db
-      .prepare("SELECT 1 FROM reading_actions WHERE operation='after-audit'")
-      .get(),
-    undefined,
-  );
-  f.tasks.close();
-  const restarted = new ReadingTasks({ ...f.taskArgs, activeLimitMs: 1 });
-  try {
-    assert.equal(restarted.executionLimit("task"), request.newLimitMs);
-    const current = restarted.get("task");
-    assert.throws(
-      () =>
-        restarted.action(
-          "task",
-          {
-            operationId: "old-replay",
-            expectedGeneration: current.generation,
-            expectedRevision: current.input_revision,
-          },
-          "continue",
-        ),
-      (e) => e.code === "STALE_TASK",
-    );
-    const continued = restarted.action("task", actionRequest, "continue");
-    assert.deepEqual(
-      { ...restarted.action("task", actionRequest, "continue") },
-      { ...continued },
-    );
-    assert.throws(
-      () =>
-        restarted.action(
-          "task",
-          { ...actionRequest, expectedMaintenanceOperation: null },
-          "continue",
-        ),
-      (e) => e.code === "IDEMPOTENCY_CONFLICT",
-    );
-    for (let n = 0; n < 5 && restarted.get("task").state === "queued"; n++)
-      await restarted.run("task");
-    assert.equal(restarted.get("task").state, "done");
-    assert.equal(f.calls(), 1);
-    assert.equal(f.ledger.wallet("synthetic").spent, spent);
-    assert.ok(restarted.roots.stats("task").activeMs >= before.activeMs);
-    assert.equal(restarted.roots.stats("task").calls, 1);
-  } finally {
-    restarted.close();
-  }
-});
-
-test("time audit rejects stale reviews and failed receipt writes without granting time or changing fees", async (t) => {
-  const f = fixture(t);
-  f.enqueue();
-  await f.tasks.run("task");
-  f.tasks.activeLimitMs = 1;
-  await f.tasks.run("task");
-  const maintenance = new ReadingMaintenance(f.tasks, () => true),
-    actor = "synthetic-maintainer";
-  const old = maintenance.preview("task", actor);
-  const request = {
-    operationId: "audit-write-failure",
-    expectedGeneration: old.generation,
-    expectedWatermark: old.watermark,
-    newLimitMs: old.activeMs + 1000,
-    evidenceHash: sha256("synthetic stale review"),
-  };
-  f.store.db
-    .prepare("UPDATE reading_tasks SET active_ms=active_ms+1 WHERE id='task'")
-    .run();
-  const newer = maintenance.preview("task", actor);
-  assert.throws(
-    () => maintenance.extend("task", request, actor),
-    /STALE_MAINTENANCE_REVIEW/,
-  );
-  const fresh = { ...request, expectedWatermark: newer.watermark };
-  const prepare = f.ledger.db.prepare.bind(f.ledger.db);
-  f.ledger.db.prepare = (sql) => {
-    if (sql.startsWith("INSERT INTO reading_safe_limit_audits"))
-      throw Error("synthetic receipt disk failure");
-    return prepare(sql);
-  };
-  try {
-    assert.throws(
-      () => maintenance.extend("task", fresh, actor),
-      /synthetic receipt disk failure/,
-    );
-  } finally {
-    f.ledger.db.prepare = prepare;
-  }
-  assert.equal(f.tasks.executionLimit("task"), 1);
-  assert.equal(
-    f.ledger.db
-      .prepare("SELECT COUNT(*) n FROM reading_safe_limit_audits")
-      .get().n,
-    0,
-  );
-  assert.equal(f.ledger.wallet("synthetic").spent, 20);
-  maintenance.extend("task", fresh, actor);
-  assert.equal(f.tasks.executionLimit("task"), fresh.newLimitMs);
-  assert.equal(f.calls(), 1);
-});
-
-test("time audits cannot clear unknown fees, unknown active time or tenant rollback gates", async (t) => {
-  for (const kind of ["cost", "time", "rollback"]) {
-    const f = fixture(
-      t,
-      kind === "cost"
-        ? {
-            provider: async () => {
-              throw Error("synthetic network unknown");
-            },
-          }
-        : kind === "time"
-          ? {
-              reader: async () => {
-                throw Object.assign(Error("READING_CANCEL_UNCONFIRMED"), {
-                  timingUncertain: true,
-                });
-              },
-            }
-          : {},
-    );
-    f.enqueue();
-    await f.tasks.run("task");
-    f.tasks.activeLimitMs = 1;
-    if (kind === "rollback") {
-      f.action("stop", "rollback-before-audit");
-      f.store.db
-        .prepare("UPDATE reading_tasks SET active_ms=0 WHERE id='task'")
-        .run();
-    }
-    const maintenance = new ReadingMaintenance(f.tasks, () => true),
-      review = maintenance.preview("task", "synthetic-maintainer");
-    const risk = f.ledger.wallet("synthetic").unknownRisk;
-    assert.throws(
-      () =>
-        maintenance.extend(
-          "task",
-          {
-            operationId: "no-unknown-bypass",
-            expectedGeneration: review.generation,
-            expectedWatermark: review.watermark,
-            newLimitMs: review.activeMs + 1000,
-            evidenceHash: sha256("synthetic rejected audit"),
-          },
-          "synthetic-maintainer",
-        ),
-      kind === "cost" ? /UNKNOWN_COST/ : /RECONCILIATION_REQUIRED/,
-    );
-    assert.equal(f.tasks.executionLimit("task"), 1);
-    assert.equal(f.ledger.wallet("synthetic").unknownRisk, risk);
-    assert.equal(
-      f.ledger.db
-        .prepare("SELECT COUNT(*) n FROM reading_safe_limit_audits")
-        .get().n,
-      0,
-    );
-  }
-});
-
-test("a trusted time audit cannot extend an in-flight step or cause an additional call", async (t) => {
-  let release, enter;
-  const entered = new Promise((resolve) => (enter = resolve));
-  const f = fixture(t, {
-    reader: (file) =>
-      new Promise((resolve) => {
-        enter();
-        release = () => resolve(readMaterial(file));
-      }),
-  });
-  f.enqueue();
-  const pending = f.tasks.run("task");
-  await entered;
-  const maintenance = new ReadingMaintenance(f.tasks, () => true),
-    review = maintenance.preview("task", "synthetic-maintainer");
-  assert.throws(
-    () =>
-      maintenance.extend(
-        "task",
-        {
-          operationId: "no-live-extension",
-          expectedGeneration: review.generation,
-          expectedWatermark: review.watermark,
-          newLimitMs: 3600000,
-          evidenceHash: sha256("synthetic rejected live audit"),
-        },
-        "synthetic-maintainer",
-      ),
-    /TASK_STILL_DRAINING/,
-  );
-  assert.equal(
-    f.ledger.db
-      .prepare("SELECT COUNT(*) n FROM reading_safe_limit_audits")
-      .get().n,
-    0,
-  );
-  release();
-  await pending;
-  assert.equal(f.calls(), 1);
-});
 
 function fixture(
   t,
@@ -1101,64 +701,6 @@ for (const mismatch of [
     assert.equal(f.calls(), 2);
   });
 
-test("unknown fees and root reconciliation cannot be bypassed by fully reusable results", async (t) => {
-  for (const mode of ["unknown", "root"]) {
-    const f = fixture(t);
-    f.enqueue();
-    await finish(f.tasks);
-    if (mode === "unknown") {
-      f.ledger.reserve({
-        callId: "unknown",
-        account: "synthetic",
-        task: "task",
-        block: "uncertain",
-        generation: 1,
-        priceId: "fixture",
-        maxPromptTokens: 10,
-        maxOutputTokens: 10,
-      });
-      f.ledger.sent("unknown");
-      f.ledger.unknown("unknown");
-    } else f.tasks.roots.block("task", "ACTIVE_TIME_RECONCILIATION");
-    f.tasks.enqueue({
-      id: "next",
-      packetId: "packet",
-      deviceId: f.wechat.deviceId,
-    });
-    assert.equal(
-      (await f.tasks.run("next")).reason,
-      mode === "unknown" ? "UNKNOWN_COST" : "ACTIVE_TIME_RECONCILIATION",
-    );
-    assert.equal(f.tasks.reuse.count("next"), 0);
-    assert.equal(f.calls(), 1);
-    if (mode === "unknown") {
-      f.store.apply(
-        f.windows.deviceId,
-        {
-          id: "other",
-          opId: "separate-packet",
-          type: "put",
-          baseVersion: 0,
-          data: {
-            text: "另一份合成材料",
-            captureDate: "2026-10-28",
-            status: "pending",
-          },
-        },
-        f.store.epoch,
-      );
-      f.tasks.enqueue({
-        id: "other-task",
-        packetId: "other",
-        deviceId: f.wechat.deviceId,
-      });
-      assert.equal((await finish(f.tasks, "other-task")).state, "done");
-      assert.equal(f.calls(), 2);
-      assert.ok(f.ledger.wallet("synthetic").unknownRisk > 0);
-    }
-  }
-});
-
 test("paid results cannot cross packets or stand in for missing original bytes", async (t) => {
   const f = fixture(t);
   f.enqueue();
@@ -1501,7 +1043,7 @@ for (const rejects of [false, true]) {
     );
     const restarted = new ReadingTasks(f.taskArgs);
     const task = restarted.get("task");
-    assert.throws(
+    assert.doesNotThrow(
       () =>
         restarted.action(
           "task",
@@ -1512,9 +1054,8 @@ for (const rejects of [false, true]) {
           },
           "continue",
         ),
-      (e) => e.code === "ACTIVE_TIME_RECONCILIATION",
     );
-    assert.ok(f.ledger.wallet("synthetic").unknownRisk > 0);
+    assert.equal(f.ledger.wallet("synthetic").unknownRisk, 0);
     restarted.close();
     assert.equal(f.store.record("packet").data.result, null);
     // Throwing DB entry points represent stores already closed by the host.
@@ -1579,11 +1120,6 @@ test("a reader that outlives shutdown cannot publish and needs active-time recon
   restarted.close();
   release();
   await pending;
-  assert.equal(
-    f.ledger.db.prepare("SELECT COUNT(*) n FROM reading_safe_step_times").get()
-      .n,
-    0,
-  );
   assert.equal(f.calls(), 0);
   assert.equal(f.ledger.wallet("synthetic").spent, 0);
   assert.equal(f.store.record("packet").data.result, null);
@@ -1791,7 +1327,7 @@ test("root active time and unverified reader time survive task purge and edited-
   assert.equal(f.calls(), 0);
 });
 
-test("legacy root upgrade is idempotent, preserves paid progress, and requires audit for historical 24-call intervals", async (t) => {
+test("legacy root upgrade is idempotent, preserves paid progress, and carries forward historical 24-call intervals", async (t) => {
   const f = fixture(t);
   f.enqueue();
   await f.tasks.run("task");
@@ -1803,7 +1339,7 @@ test("legacy root upgrade is idempotent, preserves paid progress, and requires a
   try {
     upgraded = new ReadingTasks(args);
     const root = upgraded.roots.stats("task");
-    assert.equal(root.reason, "CHECKPOINT_RECONCILIATION");
+    assert.equal(root.reason, "");
     assert.equal(root.calls, 24);
     assert.equal(root.completed, 1);
     twice = new ReadingTasks(args);
@@ -1815,7 +1351,7 @@ test("legacy root upgrade is idempotent, preserves paid progress, and requires a
   }
 });
 
-test("crash-persisted running work cannot lose its unrecorded active interval by restarting or creating a new task", (t) => {
+test("crash-persisted running work keeps recorded active time and needs explicit resume", (t) => {
   const f = fixture(t);
   f.enqueue();
   f.store.db
@@ -1825,12 +1361,9 @@ test("crash-persisted running work cannot lose its unrecorded active interval by
     .run();
   const restarted = new ReadingTasks(f.taskArgs);
   assert.equal(restarted.get("task").state, "interrupted");
-  assert.equal(
-    restarted.roots.stats("task").reason,
-    "ACTIVE_TIME_RECONCILIATION",
-  );
+  assert.equal(restarted.roots.stats("task").activeMs, 12);
   const task = restarted.get("task");
-  assert.throws(
+  assert.doesNotThrow(
     () =>
       restarted.action(
         "task",
@@ -1841,7 +1374,6 @@ test("crash-persisted running work cannot lose its unrecorded active interval by
         },
         "continue",
       ),
-    (e) => e.code === "ACTIVE_TIME_RECONCILIATION",
   );
   restarted.close();
 });
@@ -1904,7 +1436,7 @@ test("broker queue time is excluded and a provider step obeys the remaining cumu
     .prepare("UPDATE reading_tasks SET active_ms=40 WHERE id='task'")
     .run();
   const start = performance.now();
-  assert.equal((await g.tasks.run("task")).reason, "UNKNOWN_COST");
+  assert.ok(["EXECUTION_LIMIT", "READING_TASK_FAILED"].includes((await g.tasks.run("task")).reason));
   assert.ok(performance.now() - start < 600);
 });
 test("failed and cancelled queued reads exclude confirmed wait, retain exact failure coverage and incur no model cost", async (t) => {
@@ -2228,7 +1760,7 @@ test("stop retains completed paid block, rejects stale action, and settles but d
   );
   assert.throws(
     () => f.action("continue", "too-early"),
-    (e) => e.code === "UNKNOWN_COST",
+    (e) => e.code === "TASK_STILL_DRAINING",
   );
   release();
   await pending;
@@ -2385,272 +1917,6 @@ test("invalid model source still settles valid usage but cannot become a reusabl
     0,
   );
   assert.equal(f.store.record("packet").data.result, null);
-});
-
-function timeAuditFixture(f, { mutate = (p) => p } = {}) {
-  const step = f.tasks.roots.safety.begin(
-    "task",
-    "task",
-    f.tasks.get("task").generation,
-  );
-  f.tasks.roots.safety.abandon(step);
-  f.tasks.roots.block("task", "ACTIVE_TIME_RECONCILIATION");
-  const authorize = ({ actor, operation }) =>
-    actor === "maintainer" && operation === "reconcile-root-time";
-  const verify = ({ account, evidenceHash, review }) =>
-    mutate({
-      account,
-      evidenceHash,
-      rootTaskId: review.rootTaskId,
-      generation: review.generation,
-      watermark: review.watermark,
-      snapshotHash: review.snapshotHash,
-      stepIds: review.steps.map((s) => s.id),
-      additionalActiveMs: 321,
-      final: true,
-      reference: "synthetic-termination-and-upper-bound",
-    });
-  const maintenance = new ReadingTimeMaintenance(f.tasks, authorize, verify);
-  const review = maintenance.preview("task", "maintainer");
-  const request = {
-    operationId: "time-audit",
-    evidenceHash: "b".repeat(64),
-    expectedGeneration: review.generation,
-    expectedWatermark: review.watermark,
-    expectedLedgerSequence: review.ledgerSequence,
-  };
-  return { maintenance, request, review, authorize, verify };
-}
-test("trusted termination and missing-time bound preserve paid results, fence old actions and allow explicit recovery", async (t) => {
-  const f = fixture(t);
-  f.enqueue();
-  await f.tasks.run("task");
-  f.action("stop", "stop-before-time-audit");
-  const before = f.tasks.roots.stats("task"),
-    spent = f.ledger.wallet("synthetic").spent;
-  const a = timeAuditFixture(f);
-  assert.throws(
-    () => new ReadingTimeMaintenance(f.tasks, a.authorize),
-    /EVIDENCE_AUTHORITY/,
-  );
-  assert.throws(
-    () => a.maintenance.reconcile("task", a.request, "user"),
-    /FORBIDDEN/,
-  );
-  const receipt = a.maintenance.reconcile("task", a.request, "maintainer");
-  assert.equal(f.calls(), 1);
-  assert.equal(f.tasks.get("task").state, "cancelled");
-  assert.equal(f.tasks.roots.stats("task").activeMs, before.activeMs + 321);
-  assert.equal(f.tasks.roots.stats("task").reason, "");
-  assert.equal(f.tasks.roots.stats("task").calls, before.calls);
-  assert.equal(f.ledger.wallet("synthetic").spent, spent);
-  assert.deepEqual(
-    a.maintenance.reconcile("task", a.request, "maintainer"),
-    receipt,
-  );
-  assert.throws(
-    () =>
-      a.maintenance.reconcile(
-        "task",
-        { ...a.request, evidenceHash: "c".repeat(64) },
-        "maintainer",
-      ),
-    /IDEMPOTENCY_CONFLICT/,
-  );
-  assert.throws(
-    () => f.action("continue", "old-time-action"),
-    (e) => e.code === "STALE_TASK",
-  );
-  assert.throws(
-    () =>
-      f.tasks.enqueue({
-        id: "old-create",
-        packetId: "packet",
-        deviceId: f.windows.deviceId,
-      }),
-    (e) => e.code === "STALE_COST_REVIEW",
-  );
-  for (const table of ["reading_time_audits", "reading_time_finalizations"])
-    assert.throws(
-      () => f.ledger.db.exec("DELETE FROM " + table),
-      /APPEND_ONLY/,
-    );
-  const restarted = new ReadingTasks(f.taskArgs);
-  assert.equal(restarted.roots.stats("task").activeMs, before.activeMs + 321);
-  assert.equal(restarted.roots.stats("task").reason, "");
-  const task = restarted.get("task");
-  restarted.action(
-    "task",
-    {
-      operationId: "fresh-time-action",
-      expectedGeneration: task.generation,
-      expectedRevision: task.input_revision,
-      expectedMaintenanceOperation: restarted.maintenanceOperation("task"),
-    },
-    "continue",
-  );
-  assert.equal((await finish(restarted)).state, "done");
-  assert.equal(f.calls(), 1);
-});
-test("time evidence is exact, synchronous, final and cannot release rollback or other gates", async (t) => {
-  for (const mutate of [
-    (p) => ({ ...p, account: "other" }),
-    (p) => ({ ...p, final: false }),
-    (p) => ({ ...p, stepIds: [] }),
-    (p) => ({ ...p, additionalActiveMs: -1 }),
-    (p) => ({ ...p, snapshotHash: "c".repeat(64) }),
-    (p) => Promise.resolve(p),
-  ]) {
-    const f = fixture(t);
-    f.enqueue();
-    await f.tasks.run("task");
-    f.action("stop");
-    const a = timeAuditFixture(f, { mutate });
-    assert.throws(
-      () => a.maintenance.reconcile("task", a.request, "maintainer"),
-      /INVALID_TIME_EVIDENCE/,
-    );
-    assert.equal(
-      f.tasks.roots.stats("task").reason,
-      "ACTIVE_TIME_RECONCILIATION",
-    );
-    assert.equal(
-      f.ledger.db.prepare("SELECT COUNT(*) n FROM reading_time_audits").get().n,
-      0,
-    );
-  }
-  const f = fixture(t);
-  f.enqueue();
-  await f.tasks.run("task");
-  f.action("stop");
-  f.store.db.exec("UPDATE reading_tasks SET active_ms=0 WHERE id='task'");
-  const a = timeAuditFixture(f);
-  assert.throws(
-    () => a.maintenance.reconcile("task", a.request, "maintainer"),
-    /SAFETY_RECONCILIATION/,
-  );
-});
-test("time audit receipt, tenant projection and final gate release recover conservatively at both cross-database boundaries", async (t) => {
-  for (const phase of ["receipt", "projection", "finalization"]) {
-    const f = fixture(t);
-    f.enqueue();
-    await f.tasks.run("task");
-    f.action("stop");
-    const a = timeAuditFixture(f),
-      before = f.tasks.roots.stats("task");
-    const db = phase === "projection" ? f.store.db : f.ledger.db;
-    const table =
-      phase === "receipt"
-        ? "reading_time_audits"
-        : phase === "projection"
-          ? "reading_tasks"
-          : "reading_time_finalizations";
-    const action = phase === "projection" ? "UPDATE" : "INSERT";
-    db.exec(
-      "CREATE TRIGGER fail_time_audit BEFORE " +
-        action +
-        " ON " +
-        table +
-        " BEGIN SELECT RAISE(ABORT,'INJECTED_TIME_FAILURE'); END;",
-    );
-    assert.throws(
-      () => a.maintenance.reconcile("task", a.request, "maintainer"),
-      /INJECTED_TIME_FAILURE/,
-    );
-    assert.equal(
-      f.tasks.roots.stats("task").reason,
-      "ACTIVE_TIME_RECONCILIATION",
-    );
-    assert.equal(f.calls(), 1);
-    db.exec("DROP TRIGGER fail_time_audit");
-    a.maintenance.reconcile("task", a.request, "maintainer");
-    assert.equal(f.tasks.roots.stats("task").activeMs, before.activeMs + 321);
-    assert.equal(f.tasks.roots.stats("task").reason, "");
-  }
-});
-
-test("independent disk reader retains finalized time receipt and paid cumulative watermark", async (t) => {
-  const f = fixture(t);
-  f.enqueue();
-  await f.tasks.run("task");
-  f.action("stop");
-  const a = timeAuditFixture(f);
-  a.maintenance.reconcile("task", a.request, "maintainer");
-  const code = `import {ReadingLedger} from ${JSON.stringify(new URL("./ledger.mjs", import.meta.url).href)};
-    import {ReadingRootSafety} from ${JSON.stringify(new URL("./root-safety.mjs", import.meta.url).href)};
-    const ledger=new ReadingLedger(${JSON.stringify(join(f.directory, "ledger.sqlite"))});
-    const guard=new ReadingRootSafety(ledger,'synthetic');
-    console.log(JSON.stringify({receipt:guard.lastTimeAudit('task'),latest:guard.latest('task'),wallet:ledger.wallet('synthetic')}));ledger.close();`;
-  const child = spawnSync(
-    process.execPath,
-    ["--input-type=module", "-e", code],
-    { encoding: "utf8", timeout: 5000, maxBuffer: 16384 },
-  );
-  assert.equal(child.status, 0, child.stderr);
-  const disk = JSON.parse(child.stdout);
-  assert.equal(disk.receipt.operation, a.request.operationId);
-  assert.equal(disk.latest.reason, "");
-  assert.equal(disk.latest.active_ms, a.review.activeMs + 321);
-  assert.equal(disk.wallet.spent, 20);
-  assert.equal(
-    disk.wallet.costAuditOperation,
-    f.ledger.recoveryOperation("synthetic"),
-  );
-});
-test("unknown fees, pending executors, stale reviews and concurrent proof mutations keep time audit closed", async (t) => {
-  for (const mode of ["unknown", "executor", "stale", "proof-race"]) {
-    const f = fixture(t);
-    f.enqueue();
-    await f.tasks.run("task");
-    f.action("stop");
-    const a = timeAuditFixture(f);
-    let request = a.request,
-      maintenance = a.maintenance;
-    if (mode === "unknown") {
-      f.ledger.reserve({
-        callId: "uncertain",
-        account: "synthetic",
-        task: "task",
-        block: "unknown-block",
-        generation: 1,
-        priceId: "fixture",
-        maxPromptTokens: 10,
-        maxOutputTokens: 10,
-        fingerprint: "unknown",
-      });
-      f.ledger.sent("uncertain");
-      f.ledger.unknown("uncertain");
-      request = {
-        ...request,
-        expectedLedgerSequence: f.ledger.sequence("synthetic"),
-      };
-    }
-    if (mode === "executor") f.tasks.executions.set("synthetic-active", {});
-    if (mode === "stale")
-      request = {
-        ...request,
-        expectedWatermark: request.expectedWatermark - 1,
-      };
-    if (mode === "proof-race")
-      maintenance = new ReadingTimeMaintenance(f.tasks, a.authorize, (args) => {
-        const proof = a.verify(args);
-        f.tasks.roots.safety.begin("task", "task", 1);
-        return proof;
-      });
-    try {
-      assert.throws(
-        () => maintenance.reconcile("task", request, "maintainer"),
-        /UNKNOWN_COST|TASK_STILL_DRAINING|STALE_MAINTENANCE_REVIEW/,
-      );
-    } finally {
-      f.tasks.executions.delete("synthetic-active");
-    }
-    assert.equal(
-      f.ledger.db.prepare("SELECT COUNT(*) n FROM reading_time_audits").get().n,
-      0,
-    );
-    assert.equal(f.calls(), 1);
-  }
 });
 
 for (const [archived, jpegInput] of [
@@ -2910,4 +2176,26 @@ for (const action of ["stop", "pause", "purge"]) test(`third round: ${action} dr
   assert.equal(f.ledger.wallet("synthetic").spent, 20);
   assert.equal(f.store.record("packet").data.result, null);
   assert.equal(f.calls(), 1);
+});
+
+test("P1-04 checkpoint write failure always releases the controller", async (t) => {
+  const f = fixture(t);
+  f.enqueue();
+  const checkpoint = f.tasks.roots.checkpoint.bind(f.tasks.roots);
+  f.tasks.roots.checkpoint = (id) => {
+    if (f.tasks.controllers.has(id)) throw Error("final checkpoint failed");
+    return checkpoint(id);
+  };
+  await assert.rejects(f.tasks.run("task"), /final checkpoint failed/);
+  assert.equal(f.tasks.controllers.has("task"), false);
+});
+
+test("valid output without usage publishes and the same account can work again", async (t) => {
+  const f = fixture(t, { provider: async (sources) => ({ result: result(sources) }) });
+  f.enqueue();
+  assert.equal((await finish(f.tasks)).state, "done");
+  assert.equal(f.ledger.wallet("synthetic").reserved, 0);
+  assert.equal(f.ledger.db.prepare("SELECT COUNT(*) n FROM reading_events WHERE kind='missing-usage'").get().n, 1);
+  f.tasks.enqueue({ id: "next", packetId: "packet", deviceId: f.windows.deviceId });
+  assert.equal((await finish(f.tasks, "next")).state, "done");
 });

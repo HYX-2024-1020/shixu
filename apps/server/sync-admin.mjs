@@ -2,10 +2,9 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { realpathSync, readFileSync, existsSync } from "node:fs";
 import { AccountRegistry } from "./sync-accounts.mjs";
-import {acquireDataLease,resolveDataVersion,readingAuthorityFloor} from './data-versions.mjs';
+import {acquireDataLease,resolveDataVersion} from './data-versions.mjs';
 import { ReadingLedger } from './reading/ledger.mjs';
 import { AccountsV4 } from './accounts-v4.mjs';
-import { AccountSafety } from './account-safety.mjs';
 
 // Local privileged CLI only; no administrator credential or endpoint in clients.
 // Run as the service user/root with the private environment file, never place
@@ -51,17 +50,13 @@ if (
   const config=process.env.SYNC_V4_CONFIG?JSON.parse(readFileSync(process.env.SYNC_V4_CONFIG,'utf8')):null;
   let ledger,credentials;
   if(config){
-    const floorPath=process.env.SHIXU_AUTHORITY_FLOOR||'/var/lib/shixu-cloud-authority/latest.json';
-    const floor=existsSync(floorPath)?JSON.parse(readFileSync(floorPath,'utf8')):config.trustedAuthorityFloor;
-    if(!Array.isArray(floor))throw Error('CURRENT_AUTHORITY_FLOOR_REQUIRED');
-    readingAuthorityFloor(config.ledgerPath,floor);
     ledger=new ReadingLedger(config.ledgerPath);ledger.audit();
   }
   const lease=acquireDataLease(resolve(config?.directory||process.env.SYNC_ACCOUNT_DIR || "data/accounts-v3"));
   let registry;
   try {
     registry=new AccountRegistry(resolveDataVersion(lease,{ledgerPath:config?.ledgerPath}).directory,process.env.SYNC_ACCOUNT_SECRET);
-    if(ledger){credentials=new AccountsV4(registry);new AccountSafety(registry,ledger);}
+    if(ledger) credentials=new AccountsV4(registry);
     console.log(
       JSON.stringify(runAdmin(registry, process.argv.slice(2)), null, 2),
     );

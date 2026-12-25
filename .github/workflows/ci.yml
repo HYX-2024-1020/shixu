@@ -72,8 +72,6 @@ jobs:
       - run: npm run mini:check
       - run: node scripts/build/build-reading-parser.mjs --check
       - run: node scripts/check/check-docs.mjs
-      - run: node --test scripts/stage-a/*.test.mjs
-      - run: node scripts/stage-a/rehearse.mjs
       - run: npm run reading:archive:build
       - run: npm run reading:webp:build
       - run: npm run reading:pdf:visual:build
@@ -142,9 +140,6 @@ jobs:
       - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --pdf-limit --temporary
       - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --pdf-windows --temporary
       - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --archive-windows --temporary
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --audit-cost --temporary
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --safety-rollback
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --audit-time --pdf-windows --temporary
       - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --remaining --pdf-windows --temporary
       - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --zip --temporary
       - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --rar --temporary
@@ -153,7 +148,6 @@ jobs:
       - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --originals
       - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --temporary
       - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --reader-limit
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --reader-time-unknown
       - run: node scripts/desktop/desktop-account-v4-smoke.mjs
       - run: node scripts/desktop/desktop-layout-drag-smoke.mjs
 

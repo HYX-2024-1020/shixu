@@ -12,7 +12,6 @@ import {
   wechatCodeExchange,
 } from "./sync-multi-user.mjs";
 import { ReadingLedger } from "./reading/ledger.mjs";
-import { readingAuthorityFloor } from "./data-versions.mjs";
 import { processIdentity } from "./data-control.mjs";
 import { createBrokerClient } from "./reading/broker-service.mjs";
 import {
@@ -55,6 +54,8 @@ export function createReadingRuntime(
           "enabled",
           "pdfVisual",
           "tariff",
+          "maxTaskCalls",
+          "budgetWarningRatio",
           "trustedAuthorityFloor",
           "trustedAccountBaseline",
           "trustedTenantBaselines",
@@ -69,25 +70,6 @@ export function createReadingRuntime(
     secret.length < 32
   )
     invalid();
-  if (
-    Object.hasOwn(config, "trustedAccountBaseline") &&
-    (typeof config.trustedAccountBaseline !== "string" ||
-      !/^[a-f0-9]{64}$/.test(config.trustedAccountBaseline) ||
-      !Array.isArray(config.trustedAuthorityFloor))
-  )
-    invalid();
-  if (Object.hasOwn(config, "trustedTenantBaselines")) {
-    const baselines = config.trustedTenantBaselines;
-    if (!baselines || typeof baselines !== "object" || Array.isArray(baselines) ||
-        !Array.isArray(config.trustedAuthorityFloor) ||
-        Object.entries(baselines).some(([account, hash]) =>
-          !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(account) ||
-          typeof hash !== "string" ||
-          !/^[a-f0-9]{64}$/.test(hash),
-      )
-    )
-      invalid();
-  }
   const tariff = config.tariff;
   if (
     !tariff ||
@@ -95,8 +77,7 @@ export function createReadingRuntime(
     !Number.isSafeInteger(tariff.verifiedAt) ||
     !Number.isSafeInteger(tariff.validUntil) ||
     tariff.verifiedAt < 1 ||
-    tariff.validUntil <= tariff.verifiedAt ||
-    tariff.validUntil - tariff.verifiedAt > 86400000
+    tariff.validUntil <= tariff.verifiedAt
   )
     invalid();
   const price = deepseekPriceSnapshots(tariff.verifiedAt).find(
@@ -105,8 +86,7 @@ export function createReadingRuntime(
   if (!price) invalid();
   const priceAt = () => {
     const current=tariffAt();
-    if (!current || !Number.isSafeInteger(current.verifiedAt) || !Number.isSafeInteger(current.validUntil) || current.validUntil-current.verifiedAt>86400000 || current.validUntil<=current.verifiedAt || now()<current.verifiedAt || now()>=current.validUntil)
-      throw Error("VERIFIED_PRICE_EXPIRED");
+    if (!current || !Number.isSafeInteger(current.verifiedAt)) invalid();
     if (
       !deepseekPriceSnapshots(current.verifiedAt).some(
         (p) => p.id === current.id,
@@ -133,11 +113,8 @@ export function createReadingRuntime(
       (existsSync(ledgerPath) && (lstatSync(ledgerPath).isSymbolicLink() || !lstatSync(ledgerPath).isFile() || lstatSync(ledgerPath).nlink !== 1))) invalid();
   const realData = realpathSync(directory), realLedgerParent = realpathSync(dirname(ledgerPath));
   if (inside(realData, realLedgerParent) || inside(realLedgerParent, realData)) invalid();
-  if (Object.hasOwn(config, "trustedAuthorityFloor")) {
-    if (!Array.isArray(config.trustedAuthorityFloor)) invalid();
-    readingAuthorityFloor(ledgerPath, config.trustedAuthorityFloor);
-  }
-  const ledger = new ReadingLedger(ledgerPath, { now });
+  const ledger = new ReadingLedger(ledgerPath, { now, maxTaskCalls: config.maxTaskCalls, budgetWarningRatio: config.budgetWarningRatio });
+  const cleanup = [() => ledger.close()];
   let service, adminBackend, adminService;
   try {
     const prior = ledger.db.prepare("SELECT body FROM reading_prices WHERE id=?").get(price.id);
@@ -165,24 +142,16 @@ export function createReadingRuntime(
       reading: {
         enabled: config.enabled,
         credentials: true,
-        accountSafety: true,
-        tenantSafety: true,
         materialNoticeRequired: true,
-        requireReconciledAccounts: true,
         ledger,
         reader,
         provider,
-        maintenanceAuthorize: ({ actor, operation }) =>
-          !!admin &&
-          actor === admin.username &&
-          operation === "extend-root-time",
         executorIdentity: config.enabled ? processIdentity() : undefined,
-        trustedAccountBaseline: config.trustedAccountBaseline,
-        trustedTenantBaselines: config.trustedTenantBaselines,
         priceId: price.id,
         modelVersion: price.model,
       },
     });
+    cleanup.push(() => service.abortStartup());
     if (admin) {
       adminBackend = new AdminBackend({
         path: admin.statePath,
@@ -201,11 +170,17 @@ export function createReadingRuntime(
           }
         },
       });
+      cleanup.push(() => adminBackend.close());
       ledger.dispatchGuard = (account) => adminBackend.assertDispatch(account);
       service.setUploadGuard(() => adminBackend.assertUpload());
       adminService = createAdminService({ ...admin, backend: adminBackend });
     }
-  } catch (error) { ledger.close(); throw error; }
+  } catch (error) {
+    for (const close of cleanup.reverse()) {
+      try { close(); } catch (cause) { (error.cleanupErrors ??= []).push(cause); }
+    }
+    throw error;
+  }
   let closing;
   const close = () =>
     (closing ||= (async () => {
@@ -247,14 +222,6 @@ if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathTo
   process.umask(0o077);
   if (!process.env.SYNC_V4_CONFIG || !isAbsolute(process.env.SYNC_V4_CONFIG))
     invalid();
-  if (process.env.SHIXU_AUTHORITY_FLOOR) {
-    if (!isAbsolute(process.env.SHIXU_AUTHORITY_FLOOR)) invalid();
-    const config = JSON.parse(readFileSync(process.env.SYNC_V4_CONFIG, "utf8"));
-    readingAuthorityFloor(
-      config.ledgerPath,
-      JSON.parse(readFileSync(process.env.SHIXU_AUTHORITY_FLOOR, "utf8")),
-    );
-  }
   const runtime = createReadingRuntime(
     JSON.parse(readFileSync(process.env.SYNC_V4_CONFIG, "utf8")),
     {

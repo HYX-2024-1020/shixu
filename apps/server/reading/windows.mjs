@@ -1,7 +1,6 @@
 import {ensureDatabaseSchema}from '../database-schema.mjs';
 import { validAnnotationRange } from "./pdf-annotations.mjs";
 import {READING_WINDOWS_SCHEMA}from '../database-schemas.mjs';
-import {ReadingWindowSafety} from "./window-safety.mjs";
 import {validateSolidCompression} from './native-archive.mjs';
 import { isImageName, validateModelImage } from "./image.mjs";
 import { FIRST_OFFICE_WINDOW,validateOfficeWindow } from "./office-window.mjs";
@@ -19,7 +18,6 @@ export class ReadingWindows {
   constructor(db,{engine}={}) {
     this.db = db;
     ensureDatabaseSchema(db,'tenant-windows',READING_WINDOWS_SCHEMA);
-    if(engine)this.safety=new ReadingWindowSafety(engine);
   }
   rows(task) {
     return this.db
@@ -30,7 +28,6 @@ export class ReadingWindows {
     const row = this.db
       .prepare("SELECT * FROM reading_windows WHERE task=? AND attachment=?")
       .get(task, file.id);
-    this.safety?.select(task,file,row);
     if (row && row.content_hash !== file.hash) throw Error("INPUT_CHANGED");
     if (row?.next_page === 0) return { skip: true };
     if(isImageName(file.name)){
@@ -410,7 +407,6 @@ export class ReadingWindows {
         previous.get(material.attachmentId),
         material,
       );
-      this.safety?.stage(task,{task,attachment:material.attachmentId,content_hash:material.contentHash,next_page:next,next_offset:p?.nextOffset||0,coverage:JSON.stringify(coverage)});
       save.run(
         task,
         material.attachmentId,
@@ -423,7 +419,6 @@ export class ReadingWindows {
     return this.rows(task).some((r) => r.next_page > 0);
   }
   purge(task) {
-    this.safety?.purge(task);
     this.db.prepare("DELETE FROM reading_windows WHERE task=?").run(task);
   }
   pending(task, files, options) {

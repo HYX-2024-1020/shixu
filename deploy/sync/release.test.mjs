@@ -83,64 +83,6 @@ test("account service and protected CLI run from the self-contained release", as
     const { ReadingTasks } = await import(
       pathToFileURL(join(release, "apps/server/reading/tasks.mjs"))
     );
-    const { createJobQueue: releasedQueue } = await import(
-      pathToFileURL(join(release, "apps/server/sync-jobs.mjs"))
-    );
-    const releasedLegacy = new SyncStore(":memory:");
-    try {
-      const device = releasedLegacy.createDevice("synthetic-old").deviceId;
-      const q = releasedQueue(releasedLegacy, null);
-      q.stop();
-      releasedLegacy.apply(
-        device,
-        {
-          id: "old-packet",
-          opId: "old-seed",
-          type: "put",
-          baseVersion: 0,
-          data: {
-            text: "canonical",
-            sources: [{ id: "input", text: "canonical" }],
-          },
-        },
-        releasedLegacy.epoch,
-      );
-      releasedLegacy.db
-        .prepare("INSERT INTO sync_jobs VALUES(?,?,?,?,?,?,?,?,?)")
-        .run(
-          "old-job",
-          device,
-          "old-packet",
-          "a".repeat(64),
-          JSON.stringify({
-            id: "old-job",
-            packetId: "old-packet",
-            kind: "organize",
-          }),
-          "queued",
-          null,
-          "",
-          new Date().toISOString(),
-        );
-      const archived = releasedQueue(
-        releasedLegacy,
-        null,
-        {},
-        { archiveLegacy: true },
-      );
-      try {
-        assert.equal(archived.get("old-job").state, "interrupted");
-        assert.equal(archived.get("old-job").eligible, false);
-        assert.deepEqual(releasedLegacy.record("old-packet").data.sources, []);
-      } finally {
-        archived.stop();
-      }
-    } finally {
-      releasedLegacy.close();
-    }
-    const { ReadingLegacyMaintenance } = await import(
-      pathToFileURL(join(release, "apps/server/reading/legacy-ledger.mjs"))
-    );
     const { AccountRegistry } = await import(
       pathToFileURL(join(release, "apps/server/sync-accounts.mjs"))
     );
@@ -149,9 +91,6 @@ test("account service and protected CLI run from the self-contained release", as
     );
     const { createRuntimeMigrator: releasedMigrator } = await import(
       pathToFileURL(join(release, "apps/server/data-migration.mjs"))
-    );
-    const { ReadingRootSafety: ReleasedSafety } = await import(
-      pathToFileURL(join(release, "apps/server/reading/root-safety.mjs"))
     );
     const retirementRoot = join(directory, "retirement-root"),
       retirementLedgerPath = join(directory, "retirement-ledger.sqlite"),
@@ -175,7 +114,6 @@ test("account service and protected CLI run from the self-contained release", as
         cachedMicrosPerMillion: 0,
         outputMicrosPerMillion: 1,
       });
-      new ReleasedSafety(retirementLedger, "synthetic");
       retirementLease = versionHost.acquireDataLease(
         retirementRoot,
         "maintenance",
@@ -218,57 +156,6 @@ test("account service and protected CLI run from the self-contained release", as
     } finally {
       retirementLease?.release();
       retirementLedger.close();
-    }
-    const oldRegistry = new AccountRegistry(
-        join(directory, "legacy-cost-source"),
-        "synthetic-release-legacy-secret-32-chars",
-      ),
-      oldLedger = new ReadingLedger(":memory:");
-    try {
-      const account = oldRegistry.generate(1)[0].userId;
-      oldRegistry.db
-        .prepare("INSERT INTO ai_usage VALUES(?,?,?,?,?,?)")
-        .run(account, "old", "a".repeat(64), "2026-10-31", 9000, "done");
-      const host = new ReadingLegacyMaintenance(
-        oldLedger,
-        () => true,
-        ({ account, sourceHash, usageHash, evidenceHash }) => ({
-          account,
-          sourceHash,
-          usageHash,
-          evidenceHash,
-          final: true,
-          currency: "CNY",
-          allHistoricalActivityCovered: true,
-          proofIdHash: "b".repeat(64),
-          spentMicros: 1234,
-          beijingDays: [{ day: "2026-10-31", micros: 1234 }],
-        }),
-      );
-      host.intake(
-        oldRegistry,
-        {
-          operationId: "release-intake",
-          expectedSourceHash: host.preview(oldRegistry, "host").sourceHash,
-        },
-        "host",
-      );
-      assert.equal(oldLedger.wallet(account).unknownRisk, 9000);
-      assert.equal(oldLedger.wallet(account).granted, 0);
-      host.reconcile(
-        account,
-        {
-          operationId: "release-reconcile",
-          evidenceHash: "c".repeat(64),
-          expectedLedgerSequence: oldLedger.sequence(account),
-        },
-        "host",
-      );
-      assert.equal(oldLedger.wallet(account).spent, 1234);
-      assert.equal(oldLedger.audit().valid, true);
-    } finally {
-      oldRegistry.close();
-      oldLedger.close();
     }
     const chatStore = new SyncStore(":memory:"),
       chatLedger = new ReadingLedger(":memory:");
@@ -382,7 +269,7 @@ test("account service and protected CLI run from the self-contained release", as
       const receiptCall = chatLedger.db
         .prepare("SELECT id FROM reading_calls WHERE task='chat'")
         .get();
-      assert.equal(chatLedger.receipts.review(receiptCall.id).status, "linked");
+      assert.equal(chatLedger.call(receiptCall.id).state, "settled");
       chatStore.apply(
         device,
         {
@@ -840,67 +727,6 @@ test("account service and protected CLI run from the self-contained release", as
       )
         await chatTasks.run("window-task");
       assert.equal(chatTasks.get("window-task").state, "done");
-      const trusted = {
-          ...chatStore.db
-            .prepare("SELECT * FROM reading_windows WHERE task=?")
-            .get("window-task"),
-        },
-        spent = chatLedger.wallet("synthetic").spent;
-      chatStore.db
-        .prepare("UPDATE reading_windows SET next_page=9 WHERE task=?")
-        .run("window-task");
-      chatTasks.enqueue({
-        id: "window-later",
-        packetId: "window",
-        deviceId: device,
-      });
-      await chatTasks.run("window-later");
-      assert.equal(
-        chatTasks.get("window-later").reason,
-        "WINDOW_STATE_RECONCILIATION",
-      );
-      assert.equal(chatLedger.wallet("synthetic").spent, spent);
-      const { ReadingWindowMaintenance } = await import(
-        pathToFileURL(join(release, "apps/server/reading/window-maintenance.mjs"))
-      );
-      const audit = new ReadingWindowMaintenance(
-        chatTasks,
-        ({ actor }) => actor === "synthetic-maintainer",
-        ({ account, evidenceHash, review }) => ({
-          account,
-          evidenceHash,
-          rootTaskId: review.rootTaskId,
-          generation: review.generation,
-          watermark: review.watermark,
-          snapshotHash: review.snapshotHash,
-          reference: "synthetic-release-proof",
-          final: true,
-        }),
-      );
-      audit.restoreRows("window-later", [trusted], "synthetic-maintainer");
-      const review = audit.preview("window-later", "synthetic-maintainer");
-      audit.reconcile(
-        "window-later",
-        {
-          operationId: "release-window-audit",
-          evidenceHash: "b".repeat(64),
-          expectedGeneration: review.generation,
-          expectedWatermark: review.watermark,
-          expectedLedgerSequence: review.ledgerSequence,
-        },
-        "synthetic-maintainer",
-      );
-      assert.equal(chatTasks.get("window-later").state, "paused");
-      assert.equal(chatLedger.wallet("synthetic").spent, spent);
-      assert.equal(
-        chatLedger.db
-          .prepare(
-            "SELECT version FROM reading_schema_versions WHERE component='window-safety'",
-          )
-          .get().version,
-        1,
-      );
-
       assert.equal(chatStore.record("semantic").data.result.items.length, 1);
     } finally {
       chatTasks?.close();
@@ -1237,7 +1063,6 @@ test("release starts independently; two devices, restart, WAL backup and restore
       "release.json",
     ]);
     assert.deepEqual((await readdir(join(release, "apps/server"))).sort(), [
-      "account-safety.mjs",
       "accounts-v4.mjs",
       "admin-backend.mjs",
       "admin-risk.mjs",
@@ -1261,7 +1086,6 @@ test("release starts independently; two devices, restart, WAL backup and restore
       "sync-provider.mjs",
       "sync-server.mjs",
       "sync-store.mjs",
-      "tenant-safety.mjs",
     ]);
     assert.deepEqual((await readdir(join(release, "apps/server/reading"))).sort(), [
       "apng.mjs",
@@ -1270,8 +1094,6 @@ test("release starts independently; two devices, restart, WAL backup and restore
       "association.mjs",
       "broker-service.mjs",
       "chat.mjs",
-      "checkpoint-maintenance.mjs",
-      "cost-maintenance.mjs",
       "deepseek.mjs",
       "diagnostics.mjs",
       "docx-reader.LICENSE",
@@ -1286,10 +1108,7 @@ test("release starts independently; two devices, restart, WAL backup and restore
       "jpeg-reader.cjs",
       "jpeg.mjs",
       "ledger.mjs",
-      "legacy-jobs.mjs",
-      "legacy-ledger.mjs",
       "linux-broker.mjs",
-      "maintenance.mjs",
       "material.mjs",
       "merge.mjs",
       "native-archive.mjs",
@@ -1308,22 +1127,16 @@ test("release starts independently; two devices, restart, WAL backup and restore
       "pdf-visual.mjs",
       "pdf-window.mjs",
       "pdf.mjs",
-      "platform-cost.mjs",
       "price-calendar.mjs",
-      "provider-receipts.mjs",
       "remainders.mjs",
       "reuse.mjs",
-      "root-safety.mjs",
       "roots.mjs",
       "routes.mjs",
       "scheduler.mjs",
       "schema.mjs",
       "tasks.mjs",
-      "time-maintenance.mjs",
       "visual-review.mjs",
       "webp.mjs",
-      "window-maintenance.mjs",
-      "window-safety.mjs",
       "windows.mjs",
       "worker.mjs",
       "xlsx-reader.LICENSE",

@@ -93,8 +93,11 @@ export async function runAssociationClients({
           },
         };
       },
-      async verify({ win, mini, page, cloud,ledger }) {
-        for(const {id}of ledger.db.prepare("SELECT id FROM reading_calls").all())assert.equal(ledger.receipts.review(id).status,"linked");
+      async verify({ win, mini, page, cloud, ledger }) {
+        for (const row of ledger.db
+          .prepare("SELECT state FROM reading_calls")
+          .all())
+          assert.equal(row.state, "settled");
         assert.equal(win.historyAssociation.complete, true);
         assert.equal(win.historyAssociation.candidates, 1);
         assert.deepEqual(

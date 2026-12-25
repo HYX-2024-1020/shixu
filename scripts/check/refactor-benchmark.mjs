@@ -18,7 +18,6 @@ import {
 import { AdminBackend } from "../../apps/server/admin-backend.mjs";
 import { AccountRegistry } from "../../apps/server/sync-accounts.mjs";
 import { AccountsV4 } from "../../apps/server/accounts-v4.mjs";
-import { AccountSafety } from "../../apps/server/account-safety.mjs";
 import { absoluteItem } from "../../packages/shared/deadlines.mjs";
 import { cardCopy } from "../../apps/web/src/bucket/card-copy.ts";
 import { layoutPacket } from "../../apps/web/src/bucket/world-layout.ts";
@@ -93,7 +92,6 @@ export function adminFixture(root, count, inspect) {
     credentials = new AccountsV4(registry);
     ledger = new ReadingLedger(config.ledgerPath);
     ledger.freezePrice(price);
-    new AccountSafety(registry, ledger);
     const users = [];
     while (users.length < count)
       users.push(...registry.generate(Math.min(100, count - users.length)));
@@ -266,9 +264,9 @@ function server(root, packets, calls) {
     ledger.grantInitial(account);
     store = new SyncStore(join(root, "workspace.sqlite"));
     createAttachmentStore(store);
-    originals = new OriginalStore(store, { safety: { ledger, account } });
+    originals = new OriginalStore(store);
     // Only metadata is needed for list queries. Seed one coordinated snapshot.
-    store.safety.transaction(() => {
+    originals.transaction(() => {
       const insert = store.db.prepare(
         "INSERT INTO sync_records(id,version,data) VALUES(?,?,?)",
       );

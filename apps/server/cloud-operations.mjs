@@ -232,3 +232,11 @@ export class CloudOperations {
     this.db.close();
   }
 }
+
+// Preview and execution use the same full registry, including disabled users.
+export function storageAccounts(db) {
+  const users = db.prepare(`SELECT a.id,COALESCE(c.username,a.id) username
+    FROM accounts a LEFT JOIN account_credentials c ON c.user_id=a.id ORDER BY a.id`).all();
+  if (users.some(({id}) => !/^[a-f0-9-]{36}$/.test(id))) throw Error("INVALID_ACCOUNT");
+  return users;
+}
