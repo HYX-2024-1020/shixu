@@ -2044,15 +2044,13 @@ function ItemEditor({
               .split("\n")
               .filter(Boolean),
           };
-          if (deadlineChanged)
-            items[index] = setDeadline(
-              {
-                ...absoluteItem(items[index], localDate()),
-                due: item.due,
-              },
-              items[index].due,
-              p.captureDate,
-            );
+          const normalized = {
+            ...absoluteItem(items[index], localDate()),
+            due: item.due,
+          };
+          items[index] = deadlineChanged
+            ? setDeadline(normalized, items[index].due, p.captureDate)
+            : normalized;
           const edits = [
             ["标题", item.title, items[index].title],
             ["分类", item.kind, items[index].kind],
