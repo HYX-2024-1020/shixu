@@ -1,7 +1,6 @@
 import { ensureDatabaseSchema } from "../database-schema.mjs";
 import { READING_TASKS_SCHEMA } from "../database-schemas.mjs";
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import {
   coverageOnly,
   modelMaterial,
@@ -18,7 +17,6 @@ import { ReadingChat } from "./chat.mjs";
 import { ReadingDiagnostics } from "./diagnostics.mjs";
 import { ReadingVisualReview } from "./visual-review.mjs";
 import { ReadingMerge } from "./merge.mjs";
-import { isImageName } from "./image.mjs";
 import { ReadingRemainders } from "./remainders.mjs";
 import {
   TASK_ACTIVE_STATES as active,
@@ -34,6 +32,7 @@ import {
   previewTask,
   publishTask,
 } from "./task-publisher.mjs";
+import { createStepReader } from "./task-reader.mjs";
 
 export { inputRevision };
 
@@ -573,77 +572,6 @@ export class ReadingTasks {
   publish(task, coverage, partial = false, afterPublication) {
     return publishTask(this, task, coverage, partial, afterPublication);
   }
-  #windowCapabilities() {
-    return {
-      archiveWindows: this.reader.archiveWindows === true,
-      imageWindows: this.reader.imageWindows === true,
-      pdfVisualWindows:
-        this.reader.pdfVisualWindows === true && this.provider.imageInput === true,
-      officeWindows:
-        this.reader.officeWindows === true && this.provider.imageInput === true,
-    };
-  }
-
-  // 读取一个输入窗口，核对覆盖范围后再把材料交给后续整理步骤。
-  async #readInput(file, id, paged, readSafe, materials) {
-    if (
-      isImageName(file.name) &&
-      (this.reader.imageWindows !== true ||
-        this.provider.imageInput !== true)
-    ) {
-      materials.push({
-        attachmentId: file.id,
-        name: file.name,
-        contentHash: file.hash,
-        readerVersion: READER_VERSION,
-        state: "unsupported",
-        covered: [],
-        uncovered: [{ kind: "image", code: "IMAGE_PROVIDER_UNSUPPORTED" }],
-        reasons: ["IMAGE_PROVIDER_UNSUPPORTED"],
-        segments: [],
-      });
-      return;
-    }
-    const selection = paged
-      ? this.windows.select(id, file, this.#windowCapabilities())
-      : {};
-    if (selection.skip) return;
-    const material = await readSafe(
-      file,
-      selection.pdfWindow,
-      selection.archiveWindow,
-      selection.imageWindow,
-      selection.pdfVisualWindow,
-      selection.officeWindow,
-    );
-    if (paged)
-      this.windows.verify(
-        material,
-        selection.pdfWindow,
-        selection.archiveWindow,
-        selection.imageWindow,
-        selection.pdfVisualWindow,
-        selection.officeWindow,
-      );
-    // Archive members require the same image capability gate as top-level
-    // images. Never substitute their descriptive placeholder for pixels.
-    if (
-      material.segments.some((s) => s.image) &&
-      (this.reader.imageWindows !== true ||
-        this.provider.imageInput !== true)
-    ) {
-      for (const segment of material.segments.filter((s) => s.image))
-        material.uncovered.push({
-          ...segment.range,
-          code: "IMAGE_PROVIDER_UNSUPPORTED",
-        });
-      material.segments = material.segments.filter((s) => !s.image);
-      material.covered = material.covered.filter((r) => r.kind !== "image");
-      material.state = material.segments.length ? "partial" : "unsupported";
-      material.reasons.push("IMAGE_PROVIDER_UNSUPPORTED");
-    }
-    materials.push(material);
-  }
 
   async step(id) {
     const task = this.get(id);
@@ -679,192 +607,16 @@ export class ReadingTasks {
     const started = performance.now();
     const execution = { started, excludedMs: 0, phase: "reader" };
     this.executions.set(id, execution);
-    let excludedMs = 0;
-    const read = async (
-      file,
-      pdfWindow,
-      archiveWindow,
-      imageWindow,
-      pdfVisualWindow,
-      officeWindow,
-    ) => {
-      const readAt = performance.now(),
-        before = excludedMs;
-      const deadline = new AbortController();
-      const signal = AbortSignal.any([controller.signal, deadline.signal]);
-      let queuedAt,
-        timer,
-        drainTimer,
-        finished = false,
-        reportedWait = 0;
-      const waiting = (timing) => {
-        const ms = timing?.waitingMs;
-        if (
-          !Number.isFinite(ms) ||
-          ms < 0 ||
-          ms > performance.now() - readAt + 5
-        ) {
-          if (!this.finalSnapshots)
-            this.roots.block(id, "ACTIVE_TIME_RECONCILIATION");
-          throw Object.assign(Error("ACTIVE_TIME_RECONCILIATION"), {
-            timingUncertain: true,
-          });
-        }
-        reportedWait = ms;
-        excludedMs = before + ms;
-        execution.excludedMs = excludedMs;
-      };
-      const arm = () => {
-        clearTimeout(timer);
-        if (queuedAt !== undefined) return;
-        const remaining =
-          activeLimitMs -
-          root.activeMs -
-          (performance.now() - started - excludedMs);
-        const perRead =
-          (this.readerLimitMs || 30000) -
-          (performance.now() - readAt - reportedWait);
-        timer = setTimeout(
-          () =>
-            deadline.abort(
-              Error(
-                remaining <= perRead ? "EXECUTION_LIMIT" : "READING_TIMEOUT",
-              ),
-            ),
-          Math.max(1, Math.min(remaining, perRead)),
-        );
-      };
-      const activeBudgetMs = Math.max(
-        1,
-        Math.min(
-          1800000,
-          Math.floor(
-            activeLimitMs -
-              root.activeMs -
-              (performance.now() - started - excludedMs),
-          ),
-        ),
-      );
-      arm();
-      try {
-        const value = await new Promise((resolve, reject) => {
-          const aborted = () => {
-            drainTimer = setTimeout(
-              () =>
-                reject(
-                  Object.assign(signal.reason || Error("READING_ABORTED"), {
-                    timingUncertain: queuedAt !== undefined,
-                  }),
-                ),
-              this.readerDrainMs ?? 2100,
-            );
-          };
-          signal.addEventListener("abort", aborted, { once: true });
-          Promise.resolve()
-            .then(() =>
-              this.reader(file, {
-                signal,
-                pdfWindow,
-                archiveWindow,
-                imageWindow,
-                pdfVisualWindow,
-                officeWindow,
-                activeBudgetMs,
-                onPhase: (phase) => {
-                  if (signal.aborted || finished || this.finalSnapshots) return;
-                  if (phase.phase === "queued" && queuedAt === undefined) {
-                    queuedAt = performance.now();
-                    clearTimeout(timer);
-                  } else if (phase.phase === "active") {
-                    waiting(phase);
-                    queuedAt = undefined;
-                    arm();
-                  } else
-                    throw Object.assign(Error("ACTIVE_TIME_RECONCILIATION"), {
-                      timingUncertain: true,
-                    });
-                },
-              }),
-            )
-            .then(resolve, reject)
-            .finally(() => signal.removeEventListener("abort", aborted));
-        });
-        if (value.timing) waiting(value.timing);
-        if (signal.aborted) throw signal.reason || Error("READING_ABORTED");
-        const { timing, ...material } = value;
-        return material;
-      } catch (e) {
-        if (this.finalSnapshots) throw Error("READING_ABORTED");
-        if (e.timing) waiting(e.timing);
-        if (e.timingUncertain) {
-          this.roots.block(id, "ACTIVE_TIME_RECONCILIATION");
-          throw Error("ACTIVE_TIME_RECONCILIATION");
-        }
-        if (deadline.signal.aborted) throw deadline.signal.reason;
-        if (e.message === "READING_ACTIVE_LIMIT")
-          throw Error("EXECUTION_LIMIT");
-        throw e;
-      } finally {
-        finished = true;
-        clearTimeout(timer);
-        clearTimeout(drainTimer);
-      }
-    };
-    const readSafe = async (
-      file,
-      pdfWindow,
-      archiveWindow,
-      imageWindow,
-      pdfVisualWindow,
-      officeWindow,
-    ) => {
-      for (let retries = 0; ; retries++) {
-        if (!this.current(task)) throw Error("READING_ABORTED");
-        if (
-          root.activeMs + performance.now() - started - excludedMs >=
-          activeLimitMs
-        )
-          throw Error("EXECUTION_LIMIT");
-        try {
-          return {
-            ...(await read(
-              file,
-              pdfWindow,
-              archiveWindow,
-              imageWindow,
-              pdfVisualWindow,
-              officeWindow,
-            )),
-            readRetries: retries,
-          };
-        } catch (e) {
-          e.readRetries = retries;
-          // Only a fixed broker admission rejection proves no worker started.
-          // Transport loss, unknown timing, parser errors and timeouts are not
-          // evidence of non-execution and never enter this retry path.
-          if (
-            retries >= 2 ||
-            e.message !== "READING_QUEUE_FULL" ||
-            e.notExecuted !== true ||
-            e.timing?.waitingMs !== 0 ||
-            e.timingUncertain ||
-            !this.current(task)
-          )
-            throw e;
-          const remaining =
-            activeLimitMs -
-            root.activeMs -
-            (performance.now() - started - excludedMs);
-          const backoff = retries ? 300 : 100;
-          await delay(Math.max(1, Math.min(backoff, remaining)), undefined, {
-            signal: controller.signal,
-          });
-          // Node rounds timer delays down. A sub-millisecond early wake must
-          // not admit another read when the budget cannot cover the backoff.
-          if (remaining <= backoff) throw Error("EXECUTION_LIMIT");
-        }
-      }
-    };
+    const stepReader = createStepReader({
+      engine: this,
+      task,
+      root,
+      activeLimitMs,
+      started,
+      controller,
+      execution,
+    });
+    const { readSafe, readInput, remainingMs } = stepReader;
     try {
       this.ledger.dispatchGuard?.(this.account);
       if (root.reason) throw Error(root.reason);
@@ -875,19 +627,13 @@ export class ReadingTasks {
         return await this.association.step(task, {
           signal: controller.signal,
           execution,
-          remainingMs: () =>
-            activeLimitMs -
-            root.activeMs -
-            (performance.now() - started - excludedMs),
+          remainingMs,
         });
       if (!isChat && this.merge.active(id))
         return await this.merge.step(task, {
           signal: controller.signal,
           execution,
-          remainingMs: () =>
-            activeLimitMs -
-            root.activeMs -
-            (performance.now() - started - excludedMs),
+          remainingMs,
         });
       const paged = this.reader.pdfWindows === true;
       if (!paged && this.windows.rows(id).length)
@@ -933,18 +679,16 @@ export class ReadingTasks {
       // 60k codepoints fit the legacy validator's 120k UTF-16 bound. This is a
       // per-step adaptation, never a total material cap.
       if (!this.materials.has(id) && input)
-        await this.#readInput(input, id, paged, readSafe, materials);
+        await readInput(input, paged, materials);
       for (const f of isChat || this.materials.has(id)
         ? []
         : (packet.attachments || []).filter((f) => !f.deletedAt)) {
         if (!this.current(task)) return this.get(id);
         if (paged && materials.length) break;
         try {
-          await this.#readInput(
+          await readInput(
             this.store.files.get(task.packet, f.id, { forReading: true }),
-            id,
             paged,
-            readSafe,
             materials,
           );
         } catch (e) {
@@ -996,7 +740,7 @@ export class ReadingTasks {
         if (paged) {
           this.transaction(() => this.windows.advance(id, readable));
           this.dropMaterial(id);
-          if (this.windows.pending(id, pendingInputs, this.#windowCapabilities()))
+          if (this.windows.pending(id, pendingInputs, stepReader.capabilities()))
             return this.get(id);
         }
         throw Error("NO_READABLE_MATERIAL");
@@ -1005,10 +749,7 @@ export class ReadingTasks {
       const excluded = new Set(this.remainders.info(task)?.excluded || []);
       for (const batch of batches) {
         if (!this.current(task)) return this.get(id);
-        if (
-          root.activeMs + performance.now() - started - excludedMs >=
-          activeLimitMs
-        )
+        if (remainingMs() <= 0)
           throw Error("EXECUTION_LIMIT");
         this.authorize(task.device);
         const fingerprint = sha256(
@@ -1070,10 +811,7 @@ export class ReadingTasks {
               return await this.visual.step(task, batch, existing, plan, {
                 signal: controller.signal,
                 execution,
-                remainingMs: () =>
-                  activeLimitMs -
-                  root.activeMs -
-                  (performance.now() - started - excludedMs),
+                remainingMs,
               });
             this.visual.effective(task, existing);
           }
@@ -1190,17 +928,7 @@ export class ReadingTasks {
             // dispatched billable request. Drain its bounded receipt so user
             // cancellation does not manufacture unknown-cost reservations.
               AbortSignal.timeout(
-                Math.max(
-                  1,
-                  Math.min(
-                    240000,
-                    Math.floor(
-                      activeLimitMs -
-                        root.activeMs -
-                        (performance.now() - started - excludedMs),
-                    ),
-                  ),
-                ),
+                Math.max(1, Math.min(240000, Math.floor(remainingMs()))),
               ),
             {
               prepared,
@@ -1253,7 +981,7 @@ export class ReadingTasks {
       if (paged) {
         this.transaction(() => this.windows.advance(id, readable));
         this.dropMaterial(id);
-        if (this.windows.pending(id, pendingInputs, this.#windowCapabilities()))
+        if (this.windows.pending(id, pendingInputs, stepReader.capabilities()))
           return this.get(id);
       }
       if (!isChat && this.merge.begin(task)) return this.get(id);
@@ -1319,7 +1047,7 @@ export class ReadingTasks {
         } else {
           const activeMs = Math.max(
             0,
-            Math.ceil(performance.now() - started - excludedMs),
+            Math.ceil(performance.now() - started - stepReader.excludedMs()),
           );
           this.db
             .prepare(

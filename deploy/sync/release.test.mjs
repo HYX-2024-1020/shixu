@@ -1141,6 +1141,7 @@ test("release starts independently; two devices, restart, WAL backup and restore
       "scheduler.mjs",
       "schema.mjs",
       "task-publisher.mjs",
+      "task-reader.mjs",
       "task-validation.mjs",
       "tasks.mjs",
       "visual-review.mjs",
