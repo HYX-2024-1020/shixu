@@ -69,7 +69,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: node --test packages/*/*.test.mjs scripts/check/check-architecture.test.mjs apps/server/tenant-pool.test.mjs
+      - run: node --test packages/*/*.test.mjs scripts/check/check-architecture.test.mjs scripts/desktop/run-desktop-shard.test.mjs apps/server/tenant-pool.test.mjs
       - run: node scripts/check/check-architecture.mjs --strict
       - run: npm run mini:check
       - run: node scripts/build/build-reading-parser.mjs --check
@@ -114,10 +114,14 @@ jobs:
           path: test-results/
           retention-days: 7
 
-  desktop:
-    name: Windows desktop
+  desktop-shards:
+    name: Windows desktop (${{ matrix.shard }})
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [ui-core, ui-visual, reading-formats, reading-tasks]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -127,31 +131,21 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: node --test deploy/windows/*.test.mjs
-      - run: npm run reading:archive:build
-      - run: npm run reading:webp:build
-      - run: npm run reading:pdf:visual:build
-      - run: npm run test:desktop
-      - run: npm run desktop:build
-      - run: npm run test:desktop:ui
-      - run: node scripts/desktop/desktop-reading-smoke.mjs
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --docx
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --xlsx
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --pdf
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --pdf-limit --temporary
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --pdf-windows --temporary
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --archive-windows --temporary
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --remaining --pdf-windows --temporary
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --zip --temporary
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --rar --temporary
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --7z --temporary
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --reuse
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --originals
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --temporary
-      - run: node scripts/desktop/desktop-reading-tasks-smoke.mjs --reader-limit
-      - run: node scripts/desktop/desktop-account-v4-smoke.mjs
-      - run: node scripts/desktop/desktop-layout-drag-smoke.mjs
+      - run: node scripts/desktop/run-desktop-shard.mjs ${{ matrix.shard }}
+
+  desktop:
+    name: Windows desktop
+    if: always()
+    needs: [desktop-shards]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every Windows desktop shard to succeed
+        env:
+          SHARDS_RESULT: ${{ needs.desktop-shards.result }}
+        run: |
+          echo "desktop-shards: $SHARDS_RESULT"
+          test "$SHARDS_RESULT" = "success"
 
   desktop-mac:
     name: macOS desktop (${{ matrix.arch }})

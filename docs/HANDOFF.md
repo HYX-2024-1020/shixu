@@ -16,14 +16,14 @@
 
 | 类别 | 路径 | 维护职责 |
 | --- | --- | --- |
-| 前端与渲染器 | `apps/web/index.html` → `apps/web/src/main.tsx` | 默认加载 `src/bucket/BucketApp.tsx`；`?board=1` 进看板 `src/board/BoardApp.tsx`；管理台 `apps/web/admin/`，应急直连 `apps/web/admin-test/`。 |
-| Windows 主进程 | `apps/desktop/main.cjs`、`apps/desktop/preload.cjs`、`apps/web/src/desktop.d.ts` | 主进程加载应用并注册 IPC；预加载限定渲染器桥接接口；账号空间在 `apps/desktop/accounts.cjs`。 |
-| 跨端共享规则 | `packages/shared/{bucket-engine,deadlines,deadline-date,deadline-time,relations,usage,board,reading-view}.mjs` | 定义整理、DDL、关联、用量、看板与阅读视图规则；共享 `.mjs` 配同名 `.d.mts`。 |
-| 微信小程序 | `apps/miniprogram/app.js`、`app.json`、`pages/index/index.{js,wxml}` | 入口、页面注册、交互与模板；网络与原件在 `apps/miniprogram/lib/{transport,originals}.js`。 |
-| 服务端与阅读 | `apps/server/{index,sync-server,sync-multi-user,reading-runtime}.mjs`、`apps/server/reading/` | 个人服务、v2/v3 同步、v4 阅读运行时（装配账号、隔离代理、独立账本与管理服务）。 |
-| 官网与部署 | `apps/website/public/index.html`；`deploy/{sync,windows,website,env}/` | 静态官网、服务端部署、Windows 管理台启动、env 模板与发布回归测试。 |
-| 工程脚本与测试 | `scripts/{build,check,desktop,ops,reading,stage-a}/`、`tests/{e2e,fixtures}/` | 构建打包、CI 门禁校验、Windows 桌面冒烟、云端运维、阅读夹具、阶段 A 演练与 Playwright E2E。 |
-| 工具链配置 | `package.json`、`vite.config.ts`、`tsconfig.json`、`playwright.config.ts`、`.github/workflows/ci.yml` | npm 脚本、Electron 打包、三入口构建、TS 严格模式、E2E 与 CI 门禁。 |
+| 前端与渲染器 | `apps/web/index.html` → `apps/web/src/main.tsx` | 默认加载 `src/bucket/BucketApp.tsx`（含 `features/{bucket,results,account}/*` 及二级视图懒加载分包，保留纯浏览器直填 DeepSeek Key 模式与本地 ZIP 导出）；`?board=1` 进看板 `src/board/BoardApp.tsx`；独立管理台 `apps/web/admin/`。 |
+| 桌面主进程 | `apps/desktop/main.cjs`、`apps/desktop/preload.cjs`、`apps/web/src/desktop.d.ts` | Windows / macOS 双平台 Electron 主进程，接入 `DesktopCommandRegistry` IPC 校验与统一工作区租约；账号空间拆分为 `accounts.cjs` / `accounts-jobs.cjs` / `accounts-actions.cjs`；本机与云端默认仅传元数据，原件经 `readAttachment` 按需读取。 |
+| 分层共享包 | `packages/{contracts,domain,sync-core,reading-core,client-core,design-tokens,shared}/` | 单向分层零循环共享层：协议与扩展注册表、领域规则与 DDL、原子 `applyBatch` 与分页缓存、阅读状态机、跨端视图投影与设计令牌生成；由 `check-architecture.mjs --strict` 门禁守护。 |
+| 微信小程序 | `apps/miniprogram/app.js`、`app.json`、`pages/index/index.{js,wxml}`、`controllers/` | 入口页面收敛至 ~350 行并拆为 7 个 `controllers/` 模块；统一过滤系统记录并采用活跃 Tab 增量 `setData`；样式与动效由 `packages/design-tokens` 单向构建。 |
+| 服务端与阅读 | `apps/server/{sync-server,sync-multi-user,sync-http,sync-auth-routes,tenant-pool,reading-runtime,admin-backend,admin-alerts}.mjs`、`apps/server/reading/` | v2/v3/v4 账号同步与阅读运行时（LRU `TenantPool`、`createPageCache`、轻量个人用量与可配日/月预算）；`reading/` 拆为 `task-{validation,publisher,reader,action}.mjs`、`route-views.mjs`、`reader-utils.mjs`、`png-codec.mjs`。 |
+| 官网与部署 | `apps/website/public/index.html`；`deploy/{sync,windows,website,env}/` | 静态官网、服务端自包含发行部署、Windows 管理台启动、env 模板与发布回归测试。 |
+| 工程脚本与测试 | `scripts/{build,check,desktop,ops,reading}/`、`tests/{e2e,fixtures}/` | 单向构建打包、严格架构/文档/性能基准门禁、4 分片并行 Windows 桌面冒烟、云端运维与 Playwright E2E。 |
+| 工具链配置 | `package.json`、`vite.config.ts`、`tsconfig.json`、`playwright.config.ts`、`.github/workflows/ci.yml` | npm 脚本、Windows/macOS Electron 打包、构建配置、TS 严格模式、E2E 与并行 CI 门禁。 |
 
 **禁止手动修改的自动生成产物**
 
@@ -49,7 +49,7 @@ flowchart TD
   G --> H
 ```
 
-**链路二：v4 云端账号整理。** 本地先保存任务请求，经同步提交/接续 `ReadingTasks`，服务端按窗口读取、校验覆盖与费用/计价有效期（价格过期仍允许同步与管理服务启动，但付费请求前强制校验 `priceAt`），客户端轮询同步回写并刷新。
+**链路二：v4 云端账号整理。** 本地先保存任务请求，经同步提交/接续 `ReadingTasks`，服务端按窗口读取、校验覆盖并记录个人轻量用量与可配日/月预算/单任务调用熔断（不再因回执缺失或静态价格过期锁死日常使用），客户端轮询同步回写并刷新。
 
 ## 4. 环境、常用命令与配置
 
@@ -58,11 +58,11 @@ flowchart TD
 | 目的 | 命令 |
 | --- | --- |
 | 开发与预览 | `npm ci`、`npm run dev`（5173）、`npm run build`、`npm run preview`（4173） |
-| 静态与门禁 | `npm run check`、`npm run mini:check`、`node scripts/build/build-reading-parser.mjs --check`、`node scripts/check/check-docs.mjs`、`npm run site:check` |
-| 核心测试 | `npm test`、`npm run test:server`、`npm run test:sync`、`npm run test:sync:release`、`npm run test:desktop`、`node --test deploy/windows/*.test.mjs`、`node --test apps/server/reading/*.test.mjs`、`npm run test:e2e` |
-| 桌面与打包 | `npm run desktop:build`、`npm run desktop:start`、`npm run desktop:pack`、`npm run test:desktop:ui` |
+| 静态与门禁 | `npm run check`、`node scripts/check/check-architecture.mjs --strict`、`npm run mini:check`、`node scripts/build/build-reading-parser.mjs --check`、`node scripts/check/check-docs.mjs`、`npm run site:check` |
+| 核心测试 | `npm test`、`node --test packages/*/*.test.mjs scripts/check/check-architecture.test.mjs scripts/desktop/run-desktop-shard.test.mjs apps/server/tenant-pool.test.mjs`、`npm run test:server`、`npm run test:sync`、`npm run test:sync:release`、`npm run test:desktop`、`node --test deploy/windows/*.test.mjs`、`node --test apps/server/reading/*.test.mjs`、`npm run test:e2e` |
+| 桌面与打包 | `npm run desktop:build`、`npm run desktop:start`、`npm run desktop:pack`、`npm run desktop:pack:mac`、`npm run test:desktop:ui` |
 | 微信构建 | `npm run mini:build`、`npm run mini:check`、`npm run mini:compile`（需 `WECHAT_COMPILER_DIR`） |
-| 后端启动 | `npm start`（8787 个人）、`sync:start`/`sync:accounts`/`sync:reading`（8788 v2/v3/v4）、`admin:start`（8789 管理台） |
+| 后端启动 | `sync:start`/`sync:accounts`/`sync:reading`（8788 v2/v3/v4）、`admin:start`（8789 管理台） |
 
 **环境文件约束**：网页与桌面本机开发无需密钥；服务通过 `--env-file-if-exists` 读取对应 `.env*`（示例模板位于 `deploy/env/`）。非回环绑定必须配置 HTTPS 来源与合规口令/密钥；v4 需绝对路径 `SYNC_V4_CONFIG` 且资料与账本目录隔离；所有 `VITE_*` 变量均为公开构建配置。
 
@@ -70,11 +70,10 @@ flowchart TD
 
 - **语言与格式**：前端严格 TS（组件 `PascalCase`、Hook `use*`）；共享与服务端用 ESM `.mjs`，Electron 主进程/预加载用 `.cjs`；遵循 `.editorconfig`（UTF-8、LF、2 空格），不顺手重排历史文件。
 - **状态与错误语义**：保留 `apps/server/sync-store.mjs`、`apps/server/reading/tasks.mjs` 与 `apps/web/src/bucket/error-message.ts` 的错误码与恢复语义；DDL 推定必须以保存的录入日为基准（`packages/shared/deadline-date.mjs`、`deadline-time.mjs`）。
-- **持续关注的结构热点**：`apps/miniprogram/pages/index/index.js`（~3,570 行）、`apps/web/src/bucket/BucketApp.tsx`（~2,450 行）、`apps/web/src/bucket/Results.tsx`（~2,125 行）、`apps/server/reading/tasks.mjs`（~1,885 行）适合后续按职责渐进拆分。
+- **已完成的首轮模块化与架构门禁**：2026-12-26 全面重构已完成 `apps/miniprogram/pages/index/index.js`（3,578 → 352 行）、`apps/server/reading/tasks.mjs`（1,785 → 885 行）、`apps/desktop/accounts.cjs`（1,301 → 450 行）以及 `BucketApp.tsx` / `Results.tsx` / `AccountConnection.tsx` 的拆分与懒加载分包，全仓实现 0 循环依赖并接入 CI `check-architecture.mjs --strict`。后续新增功能请按 `packages/*` 单向分层与 `apps/*/features|controllers` 约定归口，避免重新堆叠巨石文件。
 - **维护时切勿误删或误判的逻辑**：
   - **归档构建器自哈希**：`scripts/build/build-reading-archive.mjs` 以脚本自身哈希判断缓存命中，修改脚本会正常触发一次工具重建，勿手改缓存凭据。
-  - **旧数据向后兼容**：`apps/web/src/bucket/Results.tsx` 保留 `packetId:index` 回退；`apps/web/src/bucket/store.ts` 保留 WebKit 写字节 / 读旧 Blob 兼容。
-  - **历史夹具独立不可联动**：`scripts/stage-a/legacy/sync-files.mjs` 与 `apps/server/sync-files.mjs` 实现相同但前者是固定对照基线，切勿联动修改。
+  - **旧数据向后兼容**：`apps/web/src/bucket/Results.tsx` 保留 `packetId:index` 回退；`apps/web/src/bucket/store.ts` 保留 WebKit 写字节 / 读旧 Blob 与桌面按需读取 `readAttachmentBlob` 兼容。
   - **四项 Electron 间接依赖**（`boolean@3.2.0`、`glob@7.2.3`、`inflight@1.0.6`、`rimraf@2.6.3`）：来自 `electron-builder`，保持锁版本。
 
 维护参考：[桌面产品计划](desktop-product-plan.md) · [桌面实现](desktop-implementation.md) · [Windows 发行记录](https://github.com/HYX-2024-1020/shixu/releases/latest) · [0.3.33 发行说明](releases/windows-0.3.33.md) · [拾序官网](https://www.shixunote.top/)
