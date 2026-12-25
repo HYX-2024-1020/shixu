@@ -1086,6 +1086,7 @@ test("release starts independently; two devices, restart, WAL backup and restore
       "sync-provider.mjs",
       "sync-server.mjs",
       "sync-store.mjs",
+      "tenant-pool.mjs",
     ]);
     assert.deepEqual((await readdir(join(release, "apps/server/reading"))).sort(), [
       "apng.mjs",
@@ -1127,7 +1128,9 @@ test("release starts independently; two devices, restart, WAL backup and restore
       "pdf-visual.mjs",
       "pdf-window.mjs",
       "pdf.mjs",
+      "png-codec.mjs",
       "price-calendar.mjs",
+      "reader-utils.mjs",
       "remainders.mjs",
       "reuse.mjs",
       "roots.mjs",

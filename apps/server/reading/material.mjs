@@ -1,18 +1,58 @@
-import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
+import { createAttachmentReaderRegistry } from "../../../packages/contracts/registries.mjs";
+import {
+  READER_VERSION,
+  NORMALIZATION_VERSION,
+  WINDOW_CODEPOINTS,
+  MAX_FILE_BYTES,
+  sha256,
+} from "./reader-utils.mjs";
+export {
+  READER_VERSION,
+  NORMALIZATION_VERSION,
+  WINDOW_CODEPOINTS,
+  MAX_FILE_BYTES,
+  sha256,
+};
 import { validateArchiveWindow } from "./archive-window.mjs";
 import { isImageName, validateImageWindow } from "./image.mjs";
 import { validatePdfVisualWindow } from "./pdf-visual.mjs";
 import { validateOfficeWindow } from "./office-window.mjs";
 import { validatePdfWindow } from "./pdf-window.mjs";
 
-export const READER_VERSION = "text-csv/2;docx/1;xlsx/1;pdf-text/5;pdf-visual/3;pdf-resources/1;pdf-annotations/1;archive/13;visual-review/1;office-assets/1;window-state/1;apng/1";
-export const NORMALIZATION_VERSION = "unicode-lf/1";
-export const WINDOW_CODEPOINTS = 120000;
-export const MAX_FILE_BYTES = 10 * 1024 * 1024;
-export const sha256 = (bytes) =>
-  createHash("sha256").update(bytes).digest("hex");
+export const AttachmentReaderRegistry = createAttachmentReaderRegistry();
+export const registerAttachmentReader = (spec) =>
+  AttachmentReaderRegistry.register(spec);
+
+AttachmentReaderRegistry.register({
+  id: "image",
+  extensions: [".png", ".apng", ".jpg", ".jpeg", ".gif", ".webp"],
+  read: (bytes, result, ctx) =>
+    import("./image.mjs").then(({ readImage }) =>
+      readImage(bytes, result, ctx.imageWindow),
+    ),
+});
+AttachmentReaderRegistry.register({
+  id: "archive",
+  extensions: [".zip", ".rar", ".7z"],
+  read: (bytes, result, ctx) =>
+    import("./archive.mjs").then(({ readArchive }) =>
+      readArchive(bytes, result, {
+        windowCodepoints: ctx.windowCodepoints,
+        archiveWindow: ctx.archiveWindow,
+        readEntry: ctx.readEntry,
+      }),
+    ),
+});
+AttachmentReaderRegistry.register({
+  id: "pdf-visual",
+  extensions: [".pdf"],
+  read: (bytes, result, ctx) =>
+    import("./pdf-visual.mjs").then(({ readPdfVisual }) =>
+      readPdfVisual(bytes, result, ctx.pdfVisualWindow),
+    ),
+});
 const length = (s) => {
   let n = 0;
   for (const _ of s) n++;
@@ -141,12 +181,18 @@ export function readMaterial(
   if (archiveWindow && !/\.(zip|rar|7z)$/i.test(name)) throw Error("INVALID_ARCHIVE_WINDOW");
   pdfVisualWindow=validatePdfVisualWindow(pdfVisualWindow);
   if(pdfVisualWindow && (!/\.pdf$/i.test(name)||pdfWindow||imageWindow||archiveWindow))throw Error("INVALID_PDF_VISUAL_WINDOW");
-  if(pdfVisualWindow)return import("./pdf-visual.mjs").then(({readPdfVisual})=>readPdfVisual(bytes,result,pdfVisualWindow));
+  if (pdfVisualWindow)
+    return AttachmentReaderRegistry.get("pdf-visual").read(bytes, result, {
+      pdfVisualWindow,
+    });
   pdfWindow = validatePdfWindow(pdfWindow);
   if (pdfWindow && !/\.pdf$/i.test(name)) throw Error("INVALID_PDF_WINDOW");
-  imageWindow=validateImageWindow(imageWindow);
-  if(imageWindow && !isImageName(name))throw Error('INVALID_IMAGE_WINDOW');
-  if(isImageName(name))return import('./image.mjs').then(({readImage})=>readImage(bytes,result,imageWindow));
+  imageWindow = validateImageWindow(imageWindow);
+  if (imageWindow && !isImageName(name)) throw Error("INVALID_IMAGE_WINDOW");
+  if (isImageName(name))
+    return AttachmentReaderRegistry.get("image").read(bytes, result, {
+      imageWindow,
+    });
   let offset = pdfWindow?.offset || 0,
     index = 0;
   const add = (raw, locator, structure) => {
@@ -175,9 +221,11 @@ export function readMaterial(
     }
   };
   if (/\.(zip|rar|7z)$/i.test(name)) {
-    return import("./archive.mjs").then(({ readArchive }) =>
-      readArchive(bytes, result, { windowCodepoints, archiveWindow }),
-    );
+    return AttachmentReaderRegistry.get("archive").read(bytes, result, {
+      windowCodepoints,
+      archiveWindow,
+      readEntry: readMaterial,
+    });
   }
   if (/\.pdf$/i.test(name)) {
     return import("./pdf.mjs").then(async ({ readPdf, PDF_READER_VERSION }) => {

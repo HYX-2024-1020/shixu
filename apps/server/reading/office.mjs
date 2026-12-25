@@ -1,5 +1,5 @@
 import { readImage } from "./image.mjs";
-import { sha256 } from "./material.mjs";
+import { sha256 } from "./reader-utils.mjs";
 import { validateOfficeWindow } from "./office-window.mjs";
 export const OFFICE_VISUAL_VERSION = "office-assets/1";
 // One bounded text or image-tile window. The structural reader owns the checked

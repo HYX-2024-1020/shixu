@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
-import { sha256, MAX_FILE_BYTES } from "./material.mjs";
+import { sha256, MAX_FILE_BYTES } from "./reader-utils.mjs";
 import { PACKAGE_LIMITS } from "./ooxml-zip.mjs";
 
 const generated = fileURLToPath(

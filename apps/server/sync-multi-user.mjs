@@ -16,6 +16,7 @@ import { createReadingRoutes } from "./reading/routes.mjs";
 import { AccountsV4 } from "./accounts-v4.mjs";
 import { OriginalStore, originalMemoryPool } from "./originals.mjs";
 import { acquireDataLease, resolveDataVersion } from "./data-versions.mjs";
+import { TenantPool } from "./tenant-pool.mjs";
 
 export const DEFAULT_AI_LIMITS = Object.freeze({
   enabled: false,
@@ -156,7 +157,22 @@ function createAccountService(
   )
     throw Error("Invalid AI queue configuration");
   const registry = new AccountRegistry(directory, secret),
-    tenants = new Map();
+    tenants = new TenantPool({
+      maxSize: 64,
+      // Keep reading-attached tenants and any tenant with pending jobs pinned.
+      isPinned: (userId) =>
+        !!readingRoutes ||
+        !!registry.db
+          .prepare(
+            "SELECT 1 FROM ai_usage WHERE user_id=? AND state='pending' LIMIT 1",
+          )
+          .get(userId),
+      onEvict: (_userId, service) => {
+        service.jobs.stop();
+        service.store.originals?.close();
+        service.store.close();
+      },
+    });
   startupCleanup.push(()=>registry.close());
   if (
     registry.db

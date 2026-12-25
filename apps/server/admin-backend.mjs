@@ -667,25 +667,44 @@ export class AdminBackend {
       fail(400, "INVALID_PAGE");
     const keyword = (query.get("keyword") || "").toLowerCase(),
       status = query.get("status");
-    const items = this.registry.db
+    const sitePaused = this.paused("site");
+    const pausedAccounts = new Set(
+      this.db
+        .prepare("SELECT scope FROM controls WHERE paused=1 AND scope!='site'")
+        .all()
+        .map((r) => r.scope),
+    );
+    const matchedIds = this.registry.db
       .prepare(
-        `SELECT id FROM accounts a WHERE
-        EXISTS(SELECT 1 FROM account_credentials c WHERE c.user_id=a.id) OR
+        `SELECT a.id,a.enabled,c.username FROM accounts a
+        LEFT JOIN account_credentials c ON c.user_id=a.id
+        WHERE EXISTS(SELECT 1 FROM account_credentials c2 WHERE c2.user_id=a.id) OR
         EXISTS(SELECT 1 FROM bindings b WHERE b.user_id=a.id) OR
         EXISTS(SELECT 1 FROM ai_usage u WHERE u.user_id=a.id)
-        ORDER BY created_at,id`,
+        ORDER BY a.created_at,a.id`,
       )
       .all()
-      .map((r) => this.user(r.id))
-      .filter(
-        (u) =>
-          (u.username.toLowerCase().includes(keyword) ||
-            u.id.toLowerCase().includes(keyword)) &&
-          (!status || status === "all" || u.status === status),
-      );
+      .filter((row) => {
+        const name = (row.username || row.id).toLowerCase();
+        if (
+          keyword &&
+          !name.includes(keyword) &&
+          !row.id.toLowerCase().includes(keyword)
+        )
+          return false;
+        if (!status || status === "all") return true;
+        const rowStatus = !row.enabled
+          ? "disabled"
+          : sitePaused || pausedAccounts.has(row.id)
+            ? "ai-paused"
+            : "active";
+        return rowStatus === status;
+      })
+      .map((row) => row.id);
+    const slice = matchedIds.slice((page - 1) * pageSize, page * pageSize);
     return {
-      items: items.slice((page - 1) * pageSize, page * pageSize),
-      total: items.length,
+      items: slice.map((id) => this.user(id)),
+      total: matchedIds.length,
       page,
       pageSize,
     };

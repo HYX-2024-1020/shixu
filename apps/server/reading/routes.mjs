@@ -3,6 +3,7 @@ import {
   undoCardMerge,
   CardOperationError,
 } from "../generated/ai-core.mjs";
+import { createPageCache } from "../../../packages/sync-core/reading-transport.mjs";
 import { ReadingTasks } from "./tasks.mjs";
 import { createReadingScheduler } from "./scheduler.mjs";
 import { SyncError } from "../sync-store.mjs";
@@ -94,7 +95,8 @@ export function createReadingRoutes({
     ledger.releaseUnsent(call.id);
   const scheduler = createReadingScheduler(),
     engines = new Map(),
-    inflight = new Map();
+    inflight = new Map(),
+    pageCache = createPageCache(16);
   let closed = false;
   function engine(account, store) {
     if (!engines.has(account))
@@ -755,16 +757,17 @@ export function createReadingRoutes({
           fail(409, "REVISION_CONFLICT");
         const offsetText = url.searchParams.get("offset");
         if (!/^\d+$/.test(offsetText || "")) fail(400, "INVALID_CURSOR");
-        const offset = Number(offsetText),
-          text = JSON.stringify(record);
-        if (!Number.isSafeInteger(offset) || offset >= text.length)
+        const offset = Number(offsetText);
+        if (!Number.isSafeInteger(offset)) fail(400, "INVALID_CURSOR");
+        let page;
+        try {
+          page = pageCache.page(store.epoch, record, offset, 65536);
+        } catch {
           fail(400, "INVALID_CURSOR");
+        }
         return {
           contractVersion: 1,
-          offset,
-          version: record.version,
-          total: text.length,
-          text: text.slice(offset, offset + 65536),
+          ...page,
         };
       }
       if (url.pathname === "/api/v4/wallet" && method === "GET")
