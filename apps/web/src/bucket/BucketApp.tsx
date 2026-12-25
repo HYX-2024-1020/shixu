@@ -1,11 +1,15 @@
-import AccountConnection from "./AccountConnection";
-import BoardApp from "../board/BoardApp";
-import { errorMessage } from "./error-message";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
-import { ArrowUpRight, LoaderCircle, Palette, Sparkles, X } from "lucide-react";
 import {
-  DEFAULT_MODEL,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { flushSync } from "react-dom";
+import { ArrowUpRight, LoaderCircle, Sparkles, X } from "lucide-react";
+import {
   organizePacket,
   checkSources,
   validateResult,
@@ -32,25 +36,27 @@ import {
 import CaptureComposer, { type ComposerHandle } from "./CaptureComposer";
 import { subscribeRefresh } from "./refresh";
 import { samplePacket, sampleRelations } from "./demo";
-import Connection from "./Connection";
-import InstallGuide from "./InstallGuide";
 import DeliverySources from "./DeliverySources";
 import ItemDialog from "./ItemDialog";
 import type { Packet, Attachment, ItemState } from "./types";
 import { chatWithItem } from "./item-chat";
-import DDL from "./DDL";
 import Results, { categories } from "./Results";
-import SkinMarket from "./SkinMarket";
-import SkinMascot from "./SkinMascot";
 import {
   BUILTIN_SKINS,
-  ICE_VOICES,
-  type IceVoice,
   loadSkinCollection,
   saveSkinCollection,
   skinStorageKey,
   type SkinCollection,
 } from "./skins";
+import {
+  DEMO,
+  CONFIG_KEY,
+  initialConfig,
+  formatBucketError as message,
+  createPendingPacket,
+} from "./features/bucket/bucket-helpers";
+import BucketHeader from "./features/bucket/BucketHeader";
+import CaptureIntro from "./features/bucket/CaptureIntro";
 import "./bucket.css";
 import "./desktop.css";
 import "./card-palette.css";
@@ -59,55 +65,16 @@ import "./skin-motion.css";
 import "./skins.css";
 import { ingestAttachment, type Coverage } from "./ingest";
 
-const DEMO = new URLSearchParams(location.search).has("preview");
-const CONFIG_KEY = DEMO
-  ? "shixu-bucket-connection-demo"
-  : "shixu-bucket-connection";
-function initialConfig() {
-  if (window.desktop)
-    return { key: "", model: DEFAULT_MODEL, rememberKey: false };
-  try {
-    const value = JSON.parse(localStorage.getItem(CONFIG_KEY) || "{}");
-    return {
-      key: value.rememberKey && typeof value.key === "string" ? value.key : "",
-      model: typeof value.model === "string" ? value.model : DEFAULT_MODEL,
-      rememberKey: value.rememberKey === true,
-    };
-  } catch {
-    return { key: "", model: DEFAULT_MODEL, rememberKey: false };
-  }
-}
-function message(error: unknown) {
-  if (error instanceof Error) {
-    if (error.name === "TimeoutError" || error.name === "AbortError")
-      return "整理超时，原文和附件已经保留，可以重试";
-    if (error instanceof TypeError)
-      return "暂时连不上服务，内容已经保留，请检查网络后重试";
-    return errorMessage(error);
-  }
-  return "暂时没整理好，内容已经保留";
-}
-
-function createPendingPacket(text: string, attachments: Attachment[]): Packet {
-  const at = new Date().toISOString();
-  return {
-    id: crypto.randomUUID(),
-    text: text.trim(),
-    attachments: [...attachments],
-    sources: [],
-    capturedAt: at,
-    captureDate: localDate(),
-    captureTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    status: "pending",
-    result: null,
-    error: "",
-    doneIds: [],
-    updatedAt: at,
-  };
-}
+const BoardApp = lazy(() => import("../board/BoardApp"));
+const DDL = lazy(() => import("./DDL"));
+const AccountConnection = lazy(() => import("./AccountConnection"));
+const Connection = lazy(() => import("./Connection"));
+const InstallGuide = lazy(() => import("./InstallGuide"));
+const SkinMarket = lazy(() => import("./SkinMarket"));
 
 export default function BucketApp() {
   const [boardOpened, setBoardOpened] = useState(false);
+  const [ddlOpened, setDdlOpened] = useState(false);
   const [skinMarket, setSkinMarket] = useState(false);
   const [feedSignal, setFeedSignal] = useState(0);
   const [skinCollection, setSkinCollection] = useState(() =>
@@ -1683,106 +1650,47 @@ export default function BucketApp() {
         composer.current?.drop(e.dataTransfer);
       }}
     >
-      <header className="bucket-header">
-        <a href={import.meta.env.BASE_URL} className="bucket-brand">
-          <span>拾</span>
-          拾序<small>SHIXU</small>
-        </a>
-        <button
-          className="skin-market-entry"
-          onClick={() => setSkinMarket(true)}
-          aria-label="打开皮肤市场"
-        >
-          <Palette size={16} />
-          <span>皮肤市场</span>
-        </button>
-        <button
-          className="bucket-settings"
-          aria-label="连接与设置"
-          aria-expanded={settings}
-          onClick={() => setSettings((open) => !open)}
-        >
-          <i className={apiKey || cloudReady ? "status-live" : ""} />
-          <span>
-            {new Date()
-              .toLocaleDateString("en-US", { month: "2-digit", day: "2-digit" })
-              .replace("/", "·")}{" "}
-            {new Date()
-              .toLocaleDateString("en-US", { weekday: "short" })
-              .toUpperCase()}{" "}
-            · {apiKey || cloudReady ? "AI ON" : "AI OFF"}
-          </span>
-          {cloudActive && (
-            <small
-              className="header-quota"
-              title={
-                cloudUsage
-                  ? `北京时间当日账本已结算用量；个人为累计钱包余额，全站为日/月预算较小可用额，已扣在途与费用不明预留，并非供应商余额。更新于${new Date(cloudUsage.sampledAt).toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai" })}。`
-                  : "无法读取真实账本，请联网后刷新"
-              }
-            >
-              {cloudUsage
-                ? `今日已用 ¥${(cloudUsage.daySpentMicro / 1000000).toFixed(4)} · 个人剩余 ¥${(cloudUsage.personalRemainingMicro / 1000000).toFixed(2)} · 全站可用 ¥${(cloudUsage.siteRemainingMicro / 1000000).toFixed(2)}`
-                : "额度暂不可用"}
-            </small>
-          )}
-        </button>
-        <nav className="workspace-nav" aria-label="主工作区">
-          <button
-            aria-label="看板"
-            aria-pressed={workspace === "board"}
-            onClick={() => {
-              setBoardOpened(true);
-              goWorkspace("board");
-            }}
-          >
-            <span>看板</span>
-            <span className="nav-count">▦</span>
-          </button>
-          <button
-            aria-label="投递桶"
-            aria-pressed={workspace === "capture"}
-            onClick={() => goWorkspace("capture")}
-          >
-            <span>桶</span>
-            <span className="nav-count">{visible.length}</span>
-          </button>
-          <button
-            aria-label="整理结果"
-            aria-pressed={workspace === "results"}
-            onClick={() => {
-              goWorkspace("results");
-            }}
-          >
-            <span>世界</span>
-            <span className="nav-count">✦</span>
-          </button>
-          <button
-            aria-label="DDL"
-            aria-pressed={workspace === "ddl"}
-            onClick={() => goWorkspace("ddl")}
-          >
-            <span>DDL</span>
-            <span className="nav-count">◷</span>
-          </button>
-        </nav>
-      </header>
+      <BucketHeader
+        workspace={workspace}
+        visibleCount={visible.length}
+        apiKey={apiKey}
+        cloudReady={cloudReady}
+        cloudActive={cloudActive}
+        cloudUsage={cloudUsage}
+        settingsOpen={settings}
+        onOpenSkins={() => setSkinMarket(true)}
+        onToggleSettings={() => setSettings((open) => !open)}
+        onOpenBoard={() => {
+          setBoardOpened(true);
+          goWorkspace("board");
+        }}
+        onGoWorkspace={(target) => {
+          if (target === "ddl") setDdlOpened(true);
+          goWorkspace(target);
+        }}
+      />
       <main className="bucket-main">
         {loaded && boardOpened ? (
           <div hidden={workspace !== "board"}>
-            <BoardApp onSource={openBoardSource} />
+            <Suspense fallback={null}>
+              <BoardApp onSource={openBoardSource} />
+            </Suspense>
           </div>
         ) : null}
-        <div hidden={workspace !== "ddl"}>
-          <DDL
-            skin={activeSkin}
-            reorder={reorderCards}
-            active={workspace === "ddl"}
-            packets={packets}
-            save={save}
-            notify={notify}
-          />
-        </div>
+        {(ddlOpened || workspace === "ddl") && (
+          <div hidden={workspace !== "ddl"}>
+            <Suspense fallback={null}>
+              <DDL
+                skin={activeSkin}
+                reorder={reorderCards}
+                active={workspace === "ddl"}
+                packets={packets}
+                save={save}
+                notify={notify}
+              />
+            </Suspense>
+          </div>
+        )}
         <div hidden={workspace !== "results"}>
           <Results
             skin={activeSkin}
@@ -1832,65 +1740,19 @@ export default function BucketApp() {
               </a>
             </div>
           )}
-          <section className="bucket-intro">
-            <h1>
-              什么都行，
-              <br />
-              <span className="hero-highlight">喂给它。</span>
-            </h1>
-            <div
-              className={`skin-home-character ${activeSkin.art === "ice" ? "with-voices" : "is-default"}`}
-            >
-              <SkinMascot
-                key={activeSkin.id}
-                skin={activeSkin}
-                iceVoice={skinCollection.iceVoice}
-                state={
-                  drag ? "drag" : submitting || workingId ? "feeding" : "idle"
-                }
-                suspended={skinMarket || settings || workspace !== "capture"}
-                feedSignal={feedSignal}
-              />
-              {activeSkin.art === "ice" && (
-                <fieldset className="ice-home-voices" aria-label="冰冰冰的声音">
-                  {Object.entries(ICE_VOICES).map(([id, label]) => (
-                    <button
-                      type="button"
-                      key={id}
-                      aria-label={label}
-                      aria-pressed={
-                        (skinCollection.iceVoice || "voice-1") === id
-                      }
-                      onClick={() => {
-                        try {
-                          changeSkins({
-                            ...skinCollection,
-                            iceVoice: id as IceVoice,
-                          });
-                        } catch (e) {
-                          notify(
-                            e instanceof Error ? e.message : "声音保存失败",
-                          );
-                        }
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </fieldset>
-              )}
-            </div>
-            <button
-              className={`skin-home-change ${activeSkin.art === "bunny" ? "with-bunny" : ""}`}
-              onClick={() => setSkinMarket(true)}
-            >
-              <Palette size={12} />
-              {activeSkin.name} · 换个伙伴
-            </button>
-            <p className="count-line">
-              它已经吃掉了 <b>{visible.length}</b> 件
-            </p>
-          </section>
+          <CaptureIntro
+            activeSkin={activeSkin}
+            skinCollection={skinCollection}
+            changeSkins={changeSkins}
+            drag={drag}
+            submitting={submitting}
+            workingId={workingId}
+            suspended={skinMarket || settings || workspace !== "capture"}
+            feedSignal={feedSignal}
+            visibleCount={visible.length}
+            onOpenSkinMarket={() => setSkinMarket(true)}
+            notify={notify}
+          />
           <CaptureComposer
             ref={composer}
             loaded={loaded}
@@ -2070,7 +1932,11 @@ export default function BucketApp() {
             </div>
           )}
 
-          {!window.desktop && <InstallGuide />}
+          {!window.desktop && (
+            <Suspense fallback={null}>
+              <InstallGuide />
+            </Suspense>
+          )}
         </div>
         <footer className="bucket-footer">
           <Sparkles size={12} />
@@ -2078,14 +1944,16 @@ export default function BucketApp() {
         </footer>
       </main>
       {tasksOpen && window.desktop && (
-        <AccountConnection
-          mode="tasks"
-          canSwitch={() =>
-            !working.current && !submitLock.current && !chatLocks.current.size
-          }
-          onClose={() => setTasksOpen(false)}
-          notify={notify}
-        />
+        <Suspense fallback={null}>
+          <AccountConnection
+            mode="tasks"
+            canSwitch={() =>
+              !working.current && !submitLock.current && !chatLocks.current.size
+            }
+            onClose={() => setTasksOpen(false)}
+            notify={notify}
+          />
+        </Suspense>
       )}
       {recordsOpen && (
         <ItemDialog label="整理记录" onClose={() => setRecordsOpen(false)}>
@@ -2093,27 +1961,31 @@ export default function BucketApp() {
         </ItemDialog>
       )}
       {settings && (
-        <Connection
-          onCloudSyncSettled={refreshCloudCards}
-          canSwitchCloud={() =>
-            !working.current && !submitLock.current && !chatLocks.current.size
-          }
-          apiKey={apiKey}
-          model={model}
-          remember={remember}
-          packets={packets}
-          usage={usage}
-          onConnected={connected}
-          onClose={() => setSettings(false)}
-          notify={notify}
-        />
+        <Suspense fallback={null}>
+          <Connection
+            onCloudSyncSettled={refreshCloudCards}
+            canSwitchCloud={() =>
+              !working.current && !submitLock.current && !chatLocks.current.size
+            }
+            apiKey={apiKey}
+            model={model}
+            remember={remember}
+            packets={packets}
+            usage={usage}
+            onConnected={connected}
+            onClose={() => setSettings(false)}
+            notify={notify}
+          />
+        </Suspense>
       )}
       {skinMarket && (
-        <SkinMarket
-          collection={skinCollection}
-          onChange={changeSkins}
-          onClose={() => setSkinMarket(false)}
-        />
+        <Suspense fallback={null}>
+          <SkinMarket
+            collection={skinCollection}
+            onChange={changeSkins}
+            onClose={() => setSkinMarket(false)}
+          />
+        </Suspense>
       )}
       {toast && (
         <div className="bucket-toast" role="status">

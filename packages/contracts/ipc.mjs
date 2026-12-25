@@ -1,7 +1,7 @@
 export const DesktopCommands=Object.freeze({store:Object.freeze(["packets","savePackets","removePacket","usage","saveUsage","draft","saveDraft","cleanup","readAttachment","readAttachments"]),
 board:Object.freeze(["load","save","addFiles","resource","openSource","openResource","show","hide","configureWindow","windowState","resizeStart","resizeEnd"]),
 cloud:Object.freeze(["status","connect","activate","recoverFailedDraft","local","sync","resolve","cardOperation","taskPreview","materialConsent","purgeAttachment","moreOriginals","renewOriginal","deleteOriginal","downloadOriginal","capabilities","register","login","logout","claim","revokeDevice","password","stopPacket","taskAction","ai","resume"]),
-update:Object.freeze(["status","check","download"]),
+update:Object.freeze(["status","check","download","install"]),
 key:Object.freeze(["read"]),
 backup:Object.freeze(["export","import"]),
 archive:Object.freeze(["archive"]),
