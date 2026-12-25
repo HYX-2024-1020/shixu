@@ -69,6 +69,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - run: node --test packages/*/*.test.mjs scripts/check/check-architecture.test.mjs apps/server/tenant-pool.test.mjs
+      - run: node scripts/check/check-architecture.mjs --strict
       - run: npm run mini:check
       - run: node scripts/build/build-reading-parser.mjs --check
       - run: node scripts/check/check-docs.mjs

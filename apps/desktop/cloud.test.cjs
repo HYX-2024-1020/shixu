@@ -218,6 +218,61 @@ test("desktop and WeChat queue round trip, durable offline edits, originals, con
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+test("P1-07 mixed put/delete/restore batch saves commit atomically", async () => {
+  const { createSyncService } = await import("../server/sync-server.mjs");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "shixu-cloud-batch-"));
+  const password = "synthetic-password-batch-test";
+  const service = createSyncService({
+    database: path.join(root, "server.sqlite"),
+    password,
+  });
+  await new Promise((resolve) => service.server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${service.server.address().port}`;
+  const seal = async (s) => Buffer.from(s).map((x) => x ^ 42);
+  const unseal = async (b) => Buffer.from(b).map((x) => x ^ 42).toString();
+  const local = new DesktopStore(path.join(root, "local"));
+  const cloud = new CloudWorkspace({ root: path.join(root, "desktop"), local, seal, unseal });
+  await cloud.init();
+  try {
+    await cloud.action("connect", { base, password });
+    const a = packet("batch-a", "保留并更新");
+    const b = packet("batch-b", "先删后恢复");
+    const c = packet("batch-c", "本次删除");
+    await cloud.serial(() => cloud.call("savePackets", [a, b, c], base));
+    const current = await cloud.serial(() => cloud.call("packets", null, base));
+    const bRow = current.find((p) => p.id === "batch-b");
+    await cloud.serial(() =>
+      cloud.call("savePackets", [{ ...bRow, deletedAt: "2026-10-24T01:00:00.000Z" }], base),
+    );
+    const afterDel = await cloud.serial(() => cloud.call("packets", null, base));
+    const aRow = afterDel.find((p) => p.id === "batch-a");
+    const bDeleted = afterDel.find((p) => p.id === "batch-b");
+    const cRow = afterDel.find((p) => p.id === "batch-c");
+    const restoredB = { ...bDeleted, text: "已恢复更新" };
+    delete restoredB.deletedAt;
+    // Trigger an atomic batch mixing put + restore+put + delete.
+    await cloud.serial(() =>
+      cloud.call(
+        "savePackets",
+        [
+          { ...aRow, text: "已原子更新" },
+          restoredB,
+          { ...cRow, deletedAt: "2026-10-24T02:00:00.000Z" },
+        ],
+        base,
+      ),
+    );
+    await cloud.action("sync");
+    const finalRows = await cloud.serial(() => cloud.call("packets", null, base));
+    assert.equal(finalRows.find((p) => p.id === "batch-a").text, "已原子更新");
+    assert.equal(finalRows.find((p) => p.id === "batch-b").deletedAt, undefined);
+    assert.equal(finalRows.find((p) => p.id === "batch-b").text, "已恢复更新");
+    assert.ok(finalRows.find((p) => p.id === "batch-c").deletedAt);
+  } finally {
+    await new Promise((resolve) => service.server.close(resolve));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 test("cloud service address validation", () => {
   assert.equal(serviceURL("http://127.0.0.1:18788"), "http://127.0.0.1:18788");
   assert.equal(

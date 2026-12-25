@@ -83,18 +83,15 @@ test("analyzeArchitecture detects forbidden layer edges and circular imports in 
   ]);
 });
 
-test("real repository packages/* strictly obey unidirectional layering with zero cycles", () => {
+test("real repository strictly obeys unidirectional layering with zero cycles", () => {
   const report = analyzeArchitecture(repoRoot);
   assert.deepEqual(report.packageViolations, []);
   assert.deepEqual(report.packageCycles, []);
+  assert.deepEqual(report.appViolations, []);
+  assert.deepEqual(report.allCycles, []);
   assert.equal(report.cleanPackages, true);
+  assert.equal(report.cleanAll, true);
   assert.ok(report.packageFiles >= 20);
-  // Confirms the scanner detects the known legacy reading/material.mjs cycles before Wave 4/5 rewiring.
-  assert.ok(
-    report.allCycles.some((cycle) =>
-      cycle.includes("apps/server/reading/material.mjs"),
-    ),
-  );
 });
 
 test("findCycles ignores acyclic DAGs", () => {

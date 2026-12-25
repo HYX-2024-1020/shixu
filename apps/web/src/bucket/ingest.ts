@@ -5,14 +5,8 @@ import {
   type RequestOptions,
   type Source,
 } from "../../../../packages/shared/bucket-engine.mjs";
-import type { Attachment } from "./types";
-export interface Coverage {
-  attachmentId: string;
-  name: string;
-  state: "read" | "failed";
-  detail: string;
-  sourceIds: string[];
-}
+import type { Attachment, Coverage } from "./types";
+export type { Coverage };
 export const supportedFiles =
   /\.(txt|md|csv|json|js|jsx|ts|tsx|py|c|cpp|h|java|rs|go|html|css|xml|yaml|yml|sql|log|doc|docx|xls|xlsx|ppt|pptx|pdf|png|jpe?g|gif|webp|zip|rar|7z)$/i;
 async function vision(blob: Blob, options: RequestOptions): Promise<string> {

@@ -446,20 +446,19 @@ class CloudWorkspace {
           throw Error("每次投递最多同步 20 个原件");
         prepared.push({ id: p.id, data: clone(data), deletedAt, prior });
       }
-      // Each accepted packet has its own durable operation chain; an error never clears the draft.
-      if (prepared.every(p => !p.deletedAt && !p.prior?.deletedAt)) {
-        client.putMany(prepared.map(({id,data}) => ({id,patch:data})));
-      } else {
+      // Commit mixed put/restore/delete batches in one atomic write so a failed
+      // write never leaves half-applied operations in the local sync queue (P1-07).
+      const batch = [];
       for (const { id, data, deletedAt, prior } of prepared) {
-        if (prior?.deletedAt && !deletedAt) client.restore(id);
+        if (prior?.deletedAt && !deletedAt) batch.push({ type: "restore", id });
         if (!deletedAt) {
-          client.put(id, data);
+          batch.push({ type: "put", id, patch: data });
         } else if (!prior?.deletedAt) {
-          if (!prior) client.put(id, data);
-          client.remove(id);
+          if (!prior) batch.push({ type: "put", id, patch: data });
+          batch.push({ type: "delete", id });
         }
       }
-      }
+      if (batch.length) client.applyBatch(batch);
       const rows = await this.packets();
       return value.map((p) => rows.find((r) => r.id === p.id));
     }
