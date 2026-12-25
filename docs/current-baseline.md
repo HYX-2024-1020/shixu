@@ -1,17 +1,17 @@
 # 当前版本基线
 
-更新日期：2026-11-28。本页汇总当前各端真实基线与活跃入口；部署、本机安装与微信审核状态须分别核实，不以源码提交代替生产验收。
+更新日期：2026-12-26。本页汇总当前各端真实基线与活跃入口；部署、本机安装与微信审核状态须分别核实，不以源码提交代替生产验收。
 
 ## 各端当前基线
 
 | 模块 | 当前基线 | 核心入口与说明 |
 | --- | --- | --- |
-| **主线源码** | 包版本 **0.3.33**（`main`） | 唯一主仓库 `shixu/`，结构按 `src/{bucket,board,admin}`、`shared/`、`desktop/`、`miniprogram/`、`server/`、`scripts/{build,check,desktop,ops,reading,stage-a}` 分层。 |
-| **Windows 客户端** | 公开发布 **[v0.3.33](https://github.com/HYX-2024-1020/shixu/releases/latest)** | 含桌面四视图看板、世界刷新卡片与防限流软件更新检查；详见 [Windows 0.3.33 说明](releases/windows-0.3.33.md) 与 [Windows 指南](guides/windows.md)。 |
-| **微信小程序** | 已上传开发版 **0.3.31**（`bf0251e`） | 备案与代码审核流程由 [#133](https://github.com/HYX-2024-1020/shixu/issues/133) 与真机反馈 [#135](https://github.com/HYX-2024-1020/shixu/issues/135) 跟踪；详见 [小程序指南](../apps/miniprogram/README.md)。 |
-| **阿里云服务与管理台** | 现网 **0.3.30**（含 11/25 计价可用性热修复） | 同步与管理服务在 AI 计价表过期时可独立启动，付费请求前仍强检 `priceAt`；平台承担未知费用结案已验证，详见 [运维与操作指南](guides/platform-cost-resolution.md) 与 [同步部署说明](../deploy/sync/README.md)。 |
-| **拾序官网** | 现网实机截图版 | 公开地址 [https://www.shixunote.top/](https://www.shixunote.top/)，静态源码位于 `website/`，CI 由 `npm run site:check` 校验。 |
-| **应急手机网页** | GitHub Pages 独立空间版 | 入口 `/shixu/admin-test/`，独立 IndexedDB 与 ZIP 备份恢复；详见 [管理员测试版指南](guides/admin-test.md)。 |
+| **主线源码** | 包版本 **0.3.33**（`main`，已完成 2026-12-26 全面重构） | 唯一主仓库 `shixu/`，单向分层 `packages/{contracts,domain,sync-core,reading-core,client-core,design-tokens,shared}` + `apps/{web,desktop,miniprogram,server,website}`，全仓 0 循环依赖并启用 CI 架构门禁。 |
+| **Windows / macOS 桌面端** | Windows 公开发布 **[v0.3.33](https://github.com/HYX-2024-1020/shixu/releases/latest)**（主线已含 macOS 桌面支持与元数据/原件分离） | 含桌面四视图看板、按需原件读取（列表 0 B 原件读取）、统一工作区租约与 IPC 命令表校验；详见 [Windows 0.3.33 说明](releases/windows-0.3.33.md) 与 [Windows 指南](guides/windows.md)。 |
+| **微信小程序** | 已上传开发版 **0.3.31**（`bf0251e`；主线已重构控制器与增量渲染） | 备案与代码审核流程由 [#133](https://github.com/HYX-2024-1020/shixu/issues/133) 与真机反馈 [#135](https://github.com/HYX-2024-1020/shixu/issues/135) 跟踪；详见 [小程序指南](../apps/miniprogram/README.md)。 |
+| **阿里云服务与管理台** | 现网 **0.3.30**（主线已瘦身去商业核账并完成 SQL 批量化与模块化） | 主线采用个人自用轻量用量统计 + 可配日/月预算与调用熔断；现网实际部署另行跟踪，详见 [同步部署说明](../deploy/sync/README.md)。 |
+| **拾序官网** | 现网实机截图版 | 公开地址 [https://www.shixunote.top/](https://www.shixunote.top/)，静态源码位于 `apps/website/`，CI 由 `npm run site:check` 校验。 |
+| **纯浏览器模式** | 主入口 `/`（保留纯浏览器直填 DeepSeek Key 与本地 ZIP 导出） | 原独立 `admin-test/` 入口与 v1 个人服务已于 2026-12-26 退役收敛。 |
 
 ## 活跃跟踪与开发约定
 
