@@ -36,11 +36,15 @@ import {
 import CaptureComposer, { type ComposerHandle } from "./CaptureComposer";
 import { subscribeRefresh } from "./refresh";
 import { samplePacket, sampleRelations } from "./demo";
+import Connection from "./Connection";
+import InstallGuide from "./InstallGuide";
 import DeliverySources from "./DeliverySources";
 import ItemDialog from "./ItemDialog";
 import type { Packet, Attachment, ItemState } from "./types";
 import { chatWithItem } from "./item-chat";
+import DDL from "./DDL";
 import Results, { categories } from "./Results";
+import SkinMarket from "./SkinMarket";
 import {
   BUILTIN_SKINS,
   loadSkinCollection,
@@ -65,12 +69,10 @@ import "./skin-motion.css";
 import "./skins.css";
 import { ingestAttachment, type Coverage } from "./ingest";
 
+// Keep browser offline-capable dialogs (Connection/DDL/SkinMarket/InstallGuide)
+// in the primary shell so first-visit offline actions never depend on uncached chunks.
 const BoardApp = lazy(() => import("../board/BoardApp"));
-const DDL = lazy(() => import("./DDL"));
 const AccountConnection = lazy(() => import("./AccountConnection"));
-const Connection = lazy(() => import("./Connection"));
-const InstallGuide = lazy(() => import("./InstallGuide"));
-const SkinMarket = lazy(() => import("./SkinMarket"));
 
 export default function BucketApp() {
   const [boardOpened, setBoardOpened] = useState(false);
@@ -1679,16 +1681,14 @@ export default function BucketApp() {
         ) : null}
         {(ddlOpened || workspace === "ddl") && (
           <div hidden={workspace !== "ddl"}>
-            <Suspense fallback={null}>
-              <DDL
-                skin={activeSkin}
-                reorder={reorderCards}
-                active={workspace === "ddl"}
-                packets={packets}
-                save={save}
-                notify={notify}
-              />
-            </Suspense>
+            <DDL
+              skin={activeSkin}
+              reorder={reorderCards}
+              active={workspace === "ddl"}
+              packets={packets}
+              save={save}
+              notify={notify}
+            />
           </div>
         )}
         <div hidden={workspace !== "results"}>
@@ -1932,11 +1932,7 @@ export default function BucketApp() {
             </div>
           )}
 
-          {!window.desktop && (
-            <Suspense fallback={null}>
-              <InstallGuide />
-            </Suspense>
-          )}
+          {!window.desktop && <InstallGuide />}
         </div>
         <footer className="bucket-footer">
           <Sparkles size={12} />
@@ -1961,31 +1957,27 @@ export default function BucketApp() {
         </ItemDialog>
       )}
       {settings && (
-        <Suspense fallback={null}>
-          <Connection
-            onCloudSyncSettled={refreshCloudCards}
-            canSwitchCloud={() =>
-              !working.current && !submitLock.current && !chatLocks.current.size
-            }
-            apiKey={apiKey}
-            model={model}
-            remember={remember}
-            packets={packets}
-            usage={usage}
-            onConnected={connected}
-            onClose={() => setSettings(false)}
-            notify={notify}
-          />
-        </Suspense>
+        <Connection
+          onCloudSyncSettled={refreshCloudCards}
+          canSwitchCloud={() =>
+            !working.current && !submitLock.current && !chatLocks.current.size
+          }
+          apiKey={apiKey}
+          model={model}
+          remember={remember}
+          packets={packets}
+          usage={usage}
+          onConnected={connected}
+          onClose={() => setSettings(false)}
+          notify={notify}
+        />
       )}
       {skinMarket && (
-        <Suspense fallback={null}>
-          <SkinMarket
-            collection={skinCollection}
-            onChange={changeSkins}
-            onClose={() => setSkinMarket(false)}
-          />
-        </Suspense>
+        <SkinMarket
+          collection={skinCollection}
+          onChange={changeSkins}
+          onClose={() => setSkinMarket(false)}
+        />
       )}
       {toast && (
         <div className="bucket-toast" role="status">

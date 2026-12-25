@@ -1,7 +1,7 @@
 ## 2026-12-26 桌面端账号模块拆分、IPC 命令表校验与 Web 主应用模块化懒加载
 
 - **Windows / macOS 桌面端**：将 `apps/desktop/accounts.cjs`（1,301 行 → 450 行）拆分为 `accounts-jobs.cjs`（任务轮询、AI 提交、原件提交/临时补传）与 `accounts-actions.cjs`（账号操作与凭证流）；`main.cjs` 接入源自 `packages/contracts/ipc.mjs` 的 `DesktopCommandRegistry`（生成产物 `apps/desktop/generated/ipc-commands.cjs`），对 `update` / `cloud` / `store` IPC 通道统一校验。Windows/macOS 打包配置（`apps/desktop/**/*.cjs`）自动覆盖新增模块，既有双平台行为、安全边界与 `/api/v4/*` 协议保持不变。
-- **Web 主应用**：拆分 `Results.tsx`、`AccountConnection.tsx`、`BucketApp.tsx` 为 `features/{results,account,bucket}/*` 共 9 个特性模块；将 `BoardApp`、`DDL`、`SkinMarket`、`AccountConnection`、`Connection`、`InstallGuide` 切换为路由/弹窗级 `React.lazy` 懒加载并延迟挂载 `DDL` 视图，`BucketApp` 首屏主包缩减 24.3%（236.59 kB → 179.18 kB），离线 Service Worker 清单自动覆盖全部分包资源；已通过 Vitest、`tsc`、`vite build` 与 6 项真实 Electron UI 冒烟验证。
+- **Web 主应用**：拆分 `Results.tsx`、`AccountConnection.tsx`、`BucketApp.tsx` 为 `features/{results,account,bucket}/*` 共 9 个特性模块；将桌面专用重型视图 `BoardApp`（58.40 kB）与 `AccountConnection`（27.93 kB）切换为 `React.lazy` 按需分包并延迟挂载 `DDL` 视图至首次进入（`BucketApp` 首屏主包由 236.59 kB 降至 211.17 kB，-10.7%），同时保留浏览器首访离线可用的 `Connection` / `DDL` / `SkinMarket` / `InstallGuide` 在首屏壳内以保障断网即用；已通过 Vitest、`tsc`、`vite build`、离线 E2E 与 6 项真实 Electron UI 冒烟验证。
 - **微信小程序与服务端**：经 `mini:build` / `mini:check`（19 个生成产物一致）与 `test:sync` 144 项回归验证，小程序与服务端运行期行为保持不变；微信开发者工具及真机交互需后续单独验收。
 
 ## 2026-12-26 单向包构建、全仓零循环依赖、服务端模块化与原子批写

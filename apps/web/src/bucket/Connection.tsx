@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Check, Download, KeyRound, LoaderCircle, X } from "lucide-react";
 import { DEFAULT_MODEL } from "../../../../packages/shared/bucket-engine.mjs";
 import { exportPackets } from "./export-packets";
 import type { Packet } from "./types";
 import { getModels, KNOWN_MODELS, modelLabel } from "./model-api";
-import AccountConnection from "./AccountConnection";
 import UsagePanel from "./UsagePanel";
 import {
   rateFor,
   type UsageRecord,
 } from "../../../../packages/shared/usage.mjs";
+
+const AccountConnection = lazy(() => import("./AccountConnection"));
 
 export default function Connection({
   onCloudSyncSettled,
@@ -18,12 +19,14 @@ export default function Connection({
   onCloudSyncSettled?: () => Promise<boolean>;
 }) {
   return window.desktop ? (
-    <AccountConnection
-      canSwitch={props.canSwitchCloud}
-      onSyncSettled={onCloudSyncSettled}
-      onClose={props.onClose}
-      notify={props.notify}
-    />
+    <Suspense fallback={null}>
+      <AccountConnection
+        canSwitch={props.canSwitchCloud}
+        onSyncSettled={onCloudSyncSettled}
+        onClose={props.onClose}
+        notify={props.notify}
+      />
+    </Suspense>
   ) : (
     <BrowserConnection {...props} />
   );
