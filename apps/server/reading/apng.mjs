@@ -1,5 +1,5 @@
 // Project-authored PNG Third Edition animation reader. No renderer or URL loader.
-import { decodePng, pngCrc } from "./image.mjs";
+import { decodePng, pngCrc } from "./png-codec.mjs";
 export const APNG_READER_VERSION = "apng-composited-tiles/1";
 const signature = Buffer.from("89504e470d0a1a0a", "hex");
 const bad = () => {

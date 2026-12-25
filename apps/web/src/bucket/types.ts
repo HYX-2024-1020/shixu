@@ -6,6 +6,13 @@ export type {
   BucketItem,
   BucketKind,
 } from "../../../../packages/shared/bucket-engine.mjs";
+export interface Coverage {
+  attachmentId: string;
+  name: string;
+  state: "read" | "failed";
+  detail: string;
+  sourceIds: string[];
+}
 export interface Attachment {
   hash?: string;
   deletedAt?: string;
@@ -36,7 +43,7 @@ export interface Packet {
   proposedItems?: import("../../../../packages/shared/bucket-engine.mjs").BucketItem[];
   retryUnread?: boolean;
   organizedSourceIds?: string[];
-  coverage?: import("./ingest").Coverage[];
+  coverage?: Coverage[];
   readingCoverage?: import("../../../../packages/shared/reading-view.mjs").ReadingCoverage[];
   processingCoverage?: import("../../../../packages/shared/reading-view.mjs").ProcessingCoverage;
   itemIds?: string[];

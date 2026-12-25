@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { sha256 } from "./material.mjs";
+import { sha256 } from "./reader-utils.mjs";
 import { PDF_RESOURCE_CATALOG } from "./pdf-resource-catalog.mjs";
 
 export const directory = new URL(

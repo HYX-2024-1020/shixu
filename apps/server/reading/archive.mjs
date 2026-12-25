@@ -1,5 +1,5 @@
 import { openPackage } from "./ooxml-zip.mjs";
-import { readMaterial, sha256, MAX_FILE_BYTES } from "./material.mjs";
+import { sha256, MAX_FILE_BYTES } from "./reader-utils.mjs";
 
 // Only called inside the same restricted worker as the other material readers.
 // No member is extracted onto the filesystem. Native formats use a verified
@@ -7,7 +7,7 @@ import { readMaterial, sha256, MAX_FILE_BYTES } from "./material.mjs";
 export async function readArchive(
   bytes,
   result,
-  { windowCodepoints, archiveWindow },
+  { windowCodepoints, archiveWindow, readEntry },
 ) {
   const missing = (code, archivePath) => {
     result.uncovered.push({
@@ -105,7 +105,7 @@ export async function readArchive(
           missing("ARCHIVE_NESTED_UNSUPPORTED", path);
           continue;
         }
-        child = await readMaterial(
+        child = await readEntry(
           {
             id:
               "entry_" + sha256(result.attachmentId + "\0" + path).slice(0, 48),

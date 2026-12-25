@@ -225,7 +225,8 @@ test("WebP tool missing or protocol/hash mismatch fails closed in an isolated mo
     await writeFile(join(directory, "package.json"), '{"type":"module"}');
     for (const name of [
       "webp.mjs",
-      "material.mjs",
+      "reader-utils.mjs",
+      "png-codec.mjs",
       "image.mjs",
       "archive-window.mjs",
       "pdf-window.mjs",

@@ -1,3 +1,9 @@
+## 2026-12-26 单向包构建、全仓零循环依赖、服务端模块化与原子批写
+
+- **共享包与架构门禁**：`scripts/build/build-miniprogram.mjs` 全面切换至 `packages/{domain,sync-core,design-tokens}` 单向构建（消除小程序样式对 Web CSS 的正则硬解析，改由 `packages/design-tokens` 统一生成 WXSS 与动效帧；桌面 `sync-client.cjs`/`reading-transport.cjs` 与服务端 `ai-core.mjs` 均源自共享包）；清零全仓全部 9 处循环依赖（含 8 处服务端解析模块循环与 1 处 Web `types.ts <-> ingest.ts` 循环），并在 CI `Core checks` 接入 `check-architecture.mjs --strict` 与全部共享包单测。
+- **服务端模块化与性能**：`apps/server/reading/routes.mjs` 接入 `createPageCache` 缓存长结果分页序列化（修复 PERF-05 $O(S^2/C)$ 退化）；`sync-multi-user.mjs` 接入 LRU `TenantPool` 管理租户句柄；`admin-backend.mjs` `users()` 先过滤分页 ID 再按页水合；拆离 `reading/{reader-utils,png-codec,task-validation,task-publisher,task-reader,task-action,route-views}.mjs`、`admin-alerts.mjs`、`sync-http.mjs` 与 `sync-auth-routes.mjs`，同步更新自包含服务端发行清单与测试。
+- **Windows / macOS 桌面端与微信小程序**：桌面云端 `savePackets()` 接入 `sync-core` 的 `applyBatch` 实现混合写/删/恢复单次原子提交（修复 P1-07）；保留 Windows/macOS 双端全部行为与既有 `/api/v4/*` 协议；微信小程序经 `mini:build` / `mini:check` 与 `test:sync` 144 项回归验证，微信开发者工具及真机交互需后续单独验收。
+
 ## 2026-12-26 桌面元数据/原件分离、统一租约与 Web 主应用止血提速
 
 - **Windows / macOS 桌面端与看板**：`DesktopStore`、`CloudWorkspace` 与 `BoardService` 默认 `packets()` 与 `savePackets()` 改为纯元数据（附件二进制读取量降至 **0 B**），新增带 SHA-256 完整性校验的按需读取接口 `readAttachment` / `readAttachments`；普通 `store` IPC 接入与看板一致的 `workspace + identityGeneration` 租约（修复 P1-08 桌面侧）；看板 `BoardApp` 改为仅挂载当前活跃视图并收敛焦点/可见性轮询，完整保留 Windows/macOS 双平台行为与浮窗记忆。

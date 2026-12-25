@@ -1,14 +1,10 @@
 import http from "node:http";
 import { Readable } from "node:stream";
-import { createPublicKey, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { realpathSync, existsSync } from "node:fs";
-import {
-  AccountRegistry,
-  digest,
-  verifyWindowsProof,
-} from "./sync-accounts.mjs";
+import { AccountRegistry } from "./sync-accounts.mjs";
 import { createSyncService } from "./sync-server.mjs";
 import { SyncError } from "./sync-store.mjs";
 import { createServerAI } from "./sync-provider.mjs";
@@ -16,6 +12,17 @@ import { createReadingRoutes } from "./reading/routes.mjs";
 import { AccountsV4 } from "./accounts-v4.mjs";
 import { OriginalStore, originalMemoryPool } from "./originals.mjs";
 import { acquireDataLease, resolveDataVersion } from "./data-versions.mjs";
+import { TenantPool } from "./tenant-pool.mjs";
+import {
+  sendJson as send,
+  readBody as body,
+  parseJsonBody as parse,
+  buildAccountPayload,
+  wechatCodeExchange,
+} from "./sync-http.mjs";
+import { handlePublicSyncRoute } from "./sync-auth-routes.mjs";
+
+export { wechatCodeExchange };
 
 export const DEFAULT_AI_LIMITS = Object.freeze({
   enabled: false,
@@ -26,36 +33,6 @@ export const DEFAULT_AI_LIMITS = Object.freeze({
   taskBudgetMicros: 0,
   dailyBudgetMicros: 0,
 });
-function send(res, status, value) {
-  res.writeHead(status, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-  });
-  res.end(JSON.stringify(value));
-}
-async function body(req, max) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > max) throw new SyncError(413, "TOO_LARGE", "请求超过大小限制");
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
-}
-function parse(req, bytes) {
-  if (!req.headers["content-type"]?.startsWith("application/json"))
-    throw new SyncError(415, "JSON_REQUIRED", "请使用 JSON");
-  try {
-    const value = JSON.parse(bytes);
-    if (!value || typeof value !== "object" || Array.isArray(value))
-      throw Error();
-    return value;
-  } catch {
-    throw new SyncError(400, "INVALID_JSON", "无效请求");
-  }
-}
 // This module never opens the legacy workspace.sqlite. Each account gets its own
 // SQLite file, including its records, cursors, blobs, idempotency log and jobs.
 export function createMultiUserService(options) {
@@ -156,7 +133,22 @@ function createAccountService(
   )
     throw Error("Invalid AI queue configuration");
   const registry = new AccountRegistry(directory, secret),
-    tenants = new Map();
+    tenants = new TenantPool({
+      maxSize: 64,
+      // Keep reading-attached tenants and any tenant with pending jobs pinned.
+      isPinned: (userId) =>
+        !!readingRoutes ||
+        !!registry.db
+          .prepare(
+            "SELECT 1 FROM ai_usage WHERE user_id=? AND state='pending' LIMIT 1",
+          )
+          .get(userId),
+      onEvict: (_userId, service) => {
+        service.jobs.stop();
+        service.store.originals?.close();
+        service.store.close();
+      },
+    });
   startupCleanup.push(()=>registry.close());
   if (
     registry.db
@@ -366,211 +358,19 @@ function createAccountService(
       if (req.headers.origin && req.headers.origin !== origin)
         throw new SyncError(403, "UNTRUSTED_ORIGIN", "请求来源不受信任");
       if (
-        req.url === "/api/v4/capabilities" &&
-        req.method === "GET" &&
-        readingRoutes
-      ) {
-        send(res, 200, readingRoutes.capabilities());
+        await handlePublicSyncRoute(req, res, {
+          registry,
+          credentials,
+          readingRoutes,
+          reading,
+          wechat,
+          ai,
+          limits,
+          tenant,
+          assertLive,
+        })
+      )
         return;
-      }
-      if (
-        credentials &&
-        req.method === "POST" &&
-        /^\/api\/v4\/auth\/(register|login|replace-device|wechat)$/.test(
-          req.url,
-        )
-      ) {
-        const bytes = await body(req, 8000),
-          value = parse(req, bytes);
-        assertLive();
-        if (value.contractVersion !== 1)
-          throw new SyncError(426, "CLIENT_UPGRADE_REQUIRED", "请更新客户端");
-        const identity = {
-          kind: value.platform,
-          name: value.deviceName || "新设备",
-        };
-        registry.rate(
-          "v4-auth-network:" + req.socket.remoteAddress,
-          5,
-          credentials.now(),
-        );
-        if (req.url.endsWith("/wechat") || value.platform === "wechat") {
-          if (
-            !wechat ||
-            typeof value.code !== "string" ||
-            !value.code ||
-            value.code.length > 256
-          )
-            throw new SyncError(401, "UNAUTHORIZED", "请重新登录");
-          identity.kind = "wechat";
-          const openid = await wechat(value.code);
-          assertLive();
-          if (typeof openid !== "string" || !openid || openid.length > 256)
-            throw new SyncError(401, "UNAUTHORIZED", "请重新登录");
-          identity.identity = digest(openid);
-        } else {
-          if (
-            value.platform !== "windows" ||
-            typeof value.publicKey !== "string" ||
-            value.publicKey.length > 1000
-          )
-            throw new SyncError(401, "UNAUTHORIZED", "请重新登录");
-          verifyWindowsProof(
-            value.publicKey,
-            req.method,
-            req.url,
-            bytes,
-            req.headers,
-          );
-          identity.publicKey = createPublicKey(value.publicKey)
-            .export({ type: "spki", format: "pem" })
-            .toString();
-          identity.identity = digest(identity.publicKey);
-          registry.db.exec(
-            "CREATE TABLE IF NOT EXISTS account_public_nonces(identity TEXT NOT NULL,nonce TEXT NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(identity,nonce))",
-          );
-          registry.db
-            .prepare("DELETE FROM account_public_nonces WHERE expires<?")
-            .run(Date.now());
-          try {
-            registry.db
-              .prepare("INSERT INTO account_public_nonces VALUES(?,?,?)")
-              .run(
-                identity.identity,
-                req.headers["x-shixu-nonce"],
-                Date.now() + 120000,
-              );
-          } catch {
-            throw new SyncError(401, "REPLAYED_REQUEST", "请重新发起登录");
-          }
-        }
-        const result = req.url.endsWith("/wechat")
-          ? credentials.wechat(identity.identity, req.socket.remoteAddress)
-          : req.url.endsWith("/register")
-            ? await credentials.register(
-                value,
-                identity,
-                req.socket.remoteAddress,
-              )
-            : await credentials.login(
-                value,
-                identity,
-                req.socket.remoteAddress,
-              );
-        const binding = result.binding;
-        assertLive();
-        registry.authenticate(binding.token);
-        if (result.newAccount) reading.ledger.grantInitial(binding.user_id);
-        const service = tenant(binding.user_id);
-        if (!service.store.authenticate(binding.token))
-          service.store.createDevice(binding.kind, Date.now(), {
-            id: binding.id,
-            token: binding.token,
-            expiresAt: binding.expires,
-          });
-        send(res, 200, {
-          contractVersion: 1,
-          protocolVersion: 3,
-          userId: binding.user_id,
-          deviceId: binding.id,
-          token: binding.token,
-          expiresAt: binding.expires,
-          epoch: service.store.epoch,
-        });
-        return;
-      }
-      if (req.url === "/api/v3/status" && req.method === "GET") {
-        send(res, 200, {
-          application: "shixu-sync",
-          version: "0.3.0",
-          protocolVersion: 3,
-          schemaVersion: 1,
-          capabilities: {
-            accounts: true,
-            wechatLogin: !!wechat,
-            attachments: true,
-            aiOrganize: readingRoutes
-              ? reading.enabled === true && !registry.aiPaused()
-              : !!ai?.organize && limits.enabled && !registry.aiPaused(),
-            readingTasks: !!readingRoutes,
-            resultItemPatches: !!readingRoutes,
-            itemChat: readingRoutes
-              ? typeof reading.provider.chat === "function" &&
-                reading.enabled === true &&
-                !registry.aiPaused()
-              : !!ai?.chat && limits.enabled && !registry.aiPaused(),
-          },
-        });
-        return;
-      }
-      const activation =
-        req.url === "/api/v3/activate/windows" ||
-        req.url === "/api/v3/activate/wechat";
-      if (activation && req.method === "POST") {
-        if (credentials)
-          throw new SyncError(
-            426,
-            "CLIENT_UPGRADE_REQUIRED",
-            "请使用账号密码注册或登录；旧账号先补设密码",
-          );
-        // Do not trust X-Forwarded-For. The reverse proxy must preserve a trusted
-        // loopback boundary; this conservative limit is shared behind a proxy.
-        registry.rate("activation:" + req.socket.remoteAddress, 20);
-        const bytes = await body(req, 8000),
-          value = parse(req, bytes);
-        assertLive();
-        let binding;
-        if (req.url.endsWith("/windows")) {
-          if (
-            typeof value.publicKey !== "string" ||
-            value.publicKey.length > 1000
-          )
-            throw new SyncError(400, "INVALID_KEY", "设备公钥无效");
-          verifyWindowsProof(
-            value.publicKey,
-            req.method,
-            req.url,
-            bytes,
-            req.headers,
-          );
-          const key = createPublicKey(value.publicKey)
-            .export({ type: "spki", format: "pem" })
-            .toString();
-          binding = registry.bind(value.invite, "windows", digest(key), key);
-        } else {
-          if (!wechat)
-            throw new SyncError(503, "WECHAT_NOT_READY", "微信登录尚未配置");
-          if (
-            typeof value.code !== "string" ||
-            !value.code ||
-            value.code.length > 256
-          )
-            throw new SyncError(400, "INVALID_LOGIN", "请重新微信登录");
-          // The adapter must exchange wx.login's code on the server. Never accept
-          // an openid, platform label or AppSecret supplied by a client.
-          const openid = await wechat(value.code);
-          assertLive();
-          if (typeof openid !== "string" || !openid || openid.length > 256)
-            throw new SyncError(401, "INVALID_LOGIN", "微信身份验证失败");
-          binding = registry.bind(value.invite, "wechat", digest(openid));
-        }
-        const service = tenant(binding.user_id);
-        if (!service.store.authenticate(binding.token))
-          service.store.createDevice(binding.kind, Date.now(), {
-            id: binding.id,
-            token: binding.token,
-            expiresAt: binding.expires,
-          });
-        send(res, 201, {
-          userId: binding.user_id,
-          deviceId: binding.id,
-          token: binding.token,
-          expiresAt: binding.expires,
-          epoch: service.store.epoch,
-          protocolVersion: 3,
-        });
-        return;
-      }
       // v2 enrollment and all v2 data endpoints are inaccessible in account mode.
       const isReading = req.url.startsWith("/api/v4/") && !!readingRoutes;
       if (!req.url.startsWith("/api/v3/") && !isReading)
@@ -743,68 +543,20 @@ function createAccountService(
         account.limits.storageBytes,
       );
       if (req.url === "/api/v3/account" && req.method === "GET") {
-        send(res, 200, {
-          userId: account.id,
-          activation: "active",
-          sync: "ready",
-          epoch: service.store.epoch,
-          ai: {
-            enabled: readingRoutes
-              ? reading.enabled === true && !registry.aiPaused()
-              : !!ai && limits.enabled && !registry.aiPaused(),
-            dailyLimit: account.limits.dailyJobs,
-            usage: registry.usage(account.id),
-            resetTimezone: "UTC",
-          },
-          limits: account.limits,
-          ...(credentials
-            ? {
-                authentication: {
-                  passwordChangeRequired: !!credentials.passwordResetState(
-                    account.id,
-                  ),
-                  version: 4,
-                  username:
-                    registry.db
-                      .prepare(
-                        "SELECT username FROM account_credentials WHERE user_id=?",
-                      )
-                      .get(account.id)?.username || "",
-                  claimed: !!registry.db
-                    .prepare(
-                      "SELECT 1 FROM account_credentials WHERE user_id=?",
-                    )
-                    .get(account.id),
-                },
-              }
-            : {}),
-          ...(readingRoutes
-            ? {
-                reading: readingRoutes.capabilities(),
-                aiAvailability: (() => {
-                  try {
-                    if (!reading.enabled || registry.aiPaused()) return { available: false, reason: "AI_DISABLED" };
-                    reading.ledger.dispatchGuard?.(account.id);
-                    const wallet = reading.ledger.wallet(account.id);
-                    return { available: !wallet.pausedReason && wallet.available > 0, reason: wallet.pausedReason || (wallet.available > 0 ? "" : "PERSONAL_BUDGET") };
-                  } catch (e) {
-                    return { available: false, reason: ["ADMIN_PAUSED", "MAINTENANCE"].includes(e.message) ? e.message : "SERVICE_UNAVAILABLE" };
-                  }
-                })(),
-                usageSummary: (() => { try { return reading.ledger.usageSummary(account.id); } catch { return null; } })(),
-                wallet: (() => {
-                  try {
-                    return reading.ledger.wallet(account.id);
-                  } catch {
-                    return {
-                      pausedReason: "RECONCILIATION_REQUIRED",
-                      available: 0,
-                    };
-                  }
-                })(),
-              }
-            : {}),
-        });
+        send(
+          res,
+          200,
+          buildAccountPayload({
+            account,
+            service,
+            registry,
+            credentials,
+            readingRoutes,
+            reading,
+            ai,
+            limits,
+          }),
+        );
         return;
       }
       if (req.url === "/api/v3/device" && req.method === "DELETE") {
@@ -951,31 +703,6 @@ function createAccountService(
       uploadGuard = guard;
     },
     drained: () => drained,
-  };
-}
-
-export function wechatCodeExchange(appId, appSecret, fetcher = fetch) {
-  return async (code) => {
-    const url = new URL("https://api.weixin.qq.com/sns/jscode2session");
-    url.search = new URLSearchParams({
-      appid: appId,
-      secret: appSecret,
-      js_code: code,
-      grant_type: "authorization_code",
-    }).toString();
-    // Do not log URL, code, session_key, openid or the upstream response.
-    try {
-      const response = await fetcher(url, {
-        redirect: "error",
-        signal: AbortSignal.timeout(10000),
-      });
-      const value = await response.json();
-      if (!response.ok || value.errcode || typeof value.openid !== "string")
-        throw Error();
-      return value.openid;
-    } catch {
-      throw new SyncError(401, "INVALID_LOGIN", "微信登录验证失败，请重新登录");
-    }
   };
 }
 if (

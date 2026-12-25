@@ -3,82 +3,21 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import {
+  generateWechatMotions,
+  generateWechatWxss,
+} from "../../packages/design-tokens/index.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const check = process.argv.includes("--check");
 const outputs = new Map();
-// These are the actual desktop rules, adapted only for native element names and units.
-// Keep the supported subset explicit: no browser-only hover/media selectors in WXSS.
-const motion = await readFile(
-  path.join(root, "apps/web/src/bucket/skin-motion.css"),
-  "utf8",
-);
-const desktopStyle = await readFile(
-  path.join(root, "apps/web/src/bucket/desktop.css"),
-  "utf8",
-).then((css) => css.replace(/\/\*[\s\S]*?\*\//g, ""));
-const sharedSelectors = new Map([
-  [".world-heading h1", ".world .world-title"],
-  [".world-heading h1 span", ".world .hero-highlight"],
-]);
-// Exclude media blocks before selecting top-level rules; platform layout stays native.
-let depth = 0,
-  topLevel = "",
-  blockStart = 0;
-for (let i = 0; i < desktopStyle.length; i++) {
-  if (desktopStyle[i] === "{") depth++;
-  if (desktopStyle[i] === "}" && --depth === 0) {
-    const block = desktopStyle.slice(blockStart, i + 1).trim();
-    if (!block.startsWith("@")) topLevel += block + "\n";
-    blockStart = i + 1;
-  }
-}
-let visuals = "";
-const seen = new Set();
-for (const match of topLevel.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-  for (const selector of match[1].split(",").map((s) => s.trim())) {
-    if (sharedSelectors.has(selector)) {
-      seen.add(selector);
-      visuals += `.page ${sharedSelectors.get(selector)} {${match[2]}}\n`;
-    }
-  }
-}
-for (const selector of sharedSelectors.keys()) {
-  if (!seen.has(selector))
-    throw new Error(
-      `Desktop selector missing: ${selector}; update the native UI mapping.`,
-    );
-}
-// 1 CSS px maps to 2 rpx at the 375px phone design width.
-// WeChat data-* values belong to event datasets, not reliable CSS attributes.
-// Target native image classes directly; the desktop still uses data-motion.
-const nativeMotion = motion
-  .replace(
-    /\.skin-mascot\[data-motion="(\w+)"\] \.skin-body/g,
-    ".skin-body.skin-motion-$1",
-  )
-  .replace(
-    '.skin-mascot:not([data-motion="idle"])',
-    ".skin-mascot.skin-interacting",
-  );
-const palette = await readFile(
-  path.join(root, "apps/web/src/bucket/card-palette.css"),
-  "utf8",
-);
-const deadlineStyles = await readFile(path.join(root, "apps/web/src/bucket/ddl.css"), "utf8");
-const nativeDeadlineTones = deadlineStyles
-  .split("\n")
-  .filter((line) => line.includes("--deadline-tone:"))
-  .join("\n")
-  .replace(/\.ddl-item\[data-urgency="(\w+)"\]/g, ".ddl-item.tone-$1");
-const nativeCSS = (nativeMotion + visuals + palette + "\n" + nativeDeadlineTones + "\n")
-  .replace(/touch-action:\s*[^;]+;/g, "")
-  .replace(/[ \t]+$/gm, "")
-  .replace(/(-?[\d.]+)px\b/g, (_, n) => `${Number(n) * 2}rpx`);
+// Visual tokens and native motion keyframes come directly from packages/design-tokens
+// (zero regex parsing of desktop CSS).
+const nativeCSS = generateWechatWxss();
 outputs.set(
   "apps/miniprogram/lib/generated/client-ui.wxss",
   Buffer.from(
-    "/* Generated from Windows skin-motion.css and desktop.css. Run mini:build. */\n" +
+    "/* Generated from packages/design-tokens. Run mini:build. */\n" +
       nativeCSS,
   ),
 );
@@ -103,52 +42,15 @@ outputs.set(
       pageStyles.join("\n"),
   ),
 );
-// Native WeChat animation commands derived from the same desktop keyframes.
-const nativeSkinMotions = {};
-for (const name of ["bounce", "wiggle", "spin", "float"]) {
-  const body = motion.match(
-    new RegExp(`@keyframes skin-${name} \\{([\\s\\S]*?)\\n\\}`, "m"),
-  )?.[1];
-  const duration =
-    Number(
-      motion.match(new RegExp(`animation: skin-${name} ([\\d.]+)s`))?.[1],
-    ) * 1000;
-  if (!body || !duration)
-    throw new Error(`Missing native motion source: ${name}`);
-  const frames = [];
-  for (const frame of body.matchAll(
-    /([\d%,\s]+|from|to)\s*\{\s*transform:\s*([^;]+);/g,
-  )) {
-    const commands = [...frame[2].matchAll(/(\w+)\(([^)]+)\)/g)].map((m) => [
-      m[1],
-      ...m[2].split(",").map((v) => parseFloat(v)),
-    ]);
-    for (const percent of frame[1].trim().split(","))
-      frames.push({
-        at:
-          percent.trim() === "from"
-            ? 0
-            : percent.trim() === "to"
-              ? 100
-              : parseFloat(percent),
-        commands,
-      });
-  }
-  nativeSkinMotions[name] = {
-    duration,
-    frames: frames.sort((a, b) => a.at - b.at),
-  };
-}
+const nativeSkinMotions = generateWechatMotions();
 const bundled = await build({
   stdin: {
     contents: `export const NATIVE_SKIN_MOTIONS = ${JSON.stringify(nativeSkinMotions)};
-    export { categories, SKIN_INTERACTION } from './apps/web/src/bucket/client-ui';
+    export { categories, SKIN_INTERACTION, compareItems, habitCheckin, cardCopy } from './packages/domain/index.mjs';
     export { BUILTIN_SKINS, ICE_VOICES, skinSound, BUNNY_CLIP, bunnyFrame, SKIN_MOTIONS, MAX_CUSTOM_SKINS, parseSkinCollection, isSkinImage } from './apps/web/src/bucket/skins';
     export { deadlineCountdown, deadlineTone } from './apps/web/src/bucket/deadline-countdown';
     export { itemDeadlineTime } from './packages/shared/deadline-time.mjs';
     export { absoluteItem, absoluteText, deadlineLabel, setDeadline, parseDeadline, deadlineSections } from './packages/shared/deadlines.mjs';
-    export { compareItems, habitCheckin } from './apps/web/src/bucket/management';
-    export { cardCopy } from './apps/web/src/bucket/card-copy';
     export { mergeCardOrder } from './apps/web/src/bucket/card-order';
     export { buildGroups, itemRef } from './packages/shared/relations.mjs';
     export { readingView, sourceLocation, processingView, walletView, reuseView, pdfProgressView, imageProgressView, mergeProgressView } from './packages/shared/reading-view.mjs';`,
@@ -166,13 +68,13 @@ const bundled = await build({
 outputs.set(
   "apps/miniprogram/lib/generated/desktop.js",
   Buffer.from(
-    "// Generated by npm run mini:build. Edit the desktop/shared source instead.\n" +
+    "// Generated by npm run mini:build. Edit the shared/domain source instead.\n" +
       bundled.outputFiles[0].text,
   ),
 );
 const ai = await build({
   stdin: {
-    contents: `export { undoCardMerge, CardOperationError } from './apps/web/src/bucket/card-merge'; export { applyChatChanges } from './apps/web/src/bucket/chat-creations'; export { organizePacket, DEFAULT_MODEL, validateResult } from './packages/shared/bucket-engine.mjs'; export { chatWithItem, validateChatUpdate } from './apps/web/src/bucket/item-chat'; export { absoluteItem } from './packages/shared/deadlines.mjs'; export { buildGroups } from './packages/shared/relations.mjs';`,
+    contents: `export { undoCardMerge, CardOperationError, applyChatChanges, chatWithItem, validateChatUpdate } from './packages/domain/index.mjs'; export { organizePacket, DEFAULT_MODEL, validateResult } from './packages/shared/bucket-engine.mjs'; export { absoluteItem } from './packages/shared/deadlines.mjs'; export { buildGroups } from './packages/shared/relations.mjs';`,
     resolveDir: root,
   },
   bundle: true,
@@ -186,19 +88,45 @@ const ai = await build({
 outputs.set(
   "apps/server/generated/ai-core.mjs",
   Buffer.from(
-    "// Generated from the same desktop organizer/chat code.\n" +
+    "// Generated from packages/domain and packages/shared (no apps/web dependency).\n" +
       ai.outputFiles[0].text,
   ),
 );
+const syncClientCjs = await build({
+  entryPoints: [path.join(root, "packages/sync-core/sync-client.mjs")],
+  bundle: true,
+  write: false,
+  format: "cjs",
+  platform: "node",
+  target: "node24",
+  charset: "utf8",
+  legalComments: "none",
+});
 outputs.set(
   "apps/desktop/generated/sync-client.cjs",
-  await readFile(path.join(root, "apps/miniprogram/lib/sync-client.js")),
+  Buffer.from(
+    "// Generated by npm run mini:build from packages/sync-core/sync-client.mjs.\n" +
+      syncClientCjs.outputFiles[0].text,
+  ),
 );
 const board = await build({entryPoints:[path.join(root,'packages/shared/board.mjs')],bundle:true,write:false,format:'cjs',platform:'node',target:'node24',charset:'utf8',legalComments:'none'});
 outputs.set('apps/desktop/generated/board.cjs',Buffer.from('// Generated by npm run mini:build from shared/board.mjs.\n'+board.outputFiles[0].text));
+const readingTransportCjs = await build({
+  entryPoints: [path.join(root, "packages/sync-core/reading-transport.mjs")],
+  bundle: true,
+  write: false,
+  format: "cjs",
+  platform: "node",
+  target: "node24",
+  charset: "utf8",
+  legalComments: "none",
+});
 outputs.set(
   "apps/desktop/generated/reading-transport.cjs",
-  await readFile(path.join(root, "apps/miniprogram/lib/reading-transport.js")),
+  Buffer.from(
+    "// Generated by npm run mini:build from packages/sync-core/reading-transport.mjs.\n" +
+      readingTransportCjs.outputFiles[0].text,
+  ),
 );
 // Artwork and single-utterance audio are copied byte-for-byte from desktop assets.
 for (const name of [

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { sha256 } from "./material.mjs";
+import { sha256 } from "./reader-utils.mjs";
 
 export const WEBP_READER_VERSION =
   "webp-composited-tiles/3;libwebp/1.6.0-strict";

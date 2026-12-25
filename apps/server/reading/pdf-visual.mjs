@@ -1,5 +1,5 @@
-import { sha256 } from "./material.mjs";
-import { encodePng } from "./image.mjs";
+import { sha256 } from "./reader-utils.mjs";
+import { encodePng } from "./png-codec.mjs";
 import { createPdfResources } from "./pdf-resources.mjs";
 import { annotationRange, annotationText } from "./pdf-annotations.mjs";
 

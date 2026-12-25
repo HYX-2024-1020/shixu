@@ -1,5 +1,6 @@
-/* Generated from Windows skin-motion.css and desktop.css. Run mini:build. */
-/* Shared by Windows and the generated WeChat stylesheet. */
+/* Generated from packages/design-tokens. Run mini:build. */
+/* Generated from packages/design-tokens (no regex CSS parsing). */
+
 .skin-mascot.skin-interacting .skin-spark {
   animation: skin-twinkle 0.75s ease-in-out infinite alternate;
 }
@@ -17,66 +18,64 @@
   animation: skin-float 1.5s ease-in-out infinite;
 }
 @keyframes skin-bounce {
-  0%,
-  100% {
+  0% {
     transform: translateY(0) scale(1.04, 0.96);
   }
   50% {
     transform: translateY(-32rpx) scale(0.96, 1.04);
   }
+  100% {
+    transform: translateY(0) scale(1.04, 0.96);
+  }
 }
 @keyframes skin-wiggle {
-  0%,
-  100% {
+  0% {
     transform: rotate(-7deg);
   }
   50% {
     transform: rotate(7deg);
   }
+  100% {
+    transform: rotate(-7deg);
+  }
 }
 @keyframes skin-spin {
-  from {
+  0% {
     transform: rotate(0);
   }
-  to {
+  100% {
     transform: rotate(360deg);
   }
 }
 @keyframes skin-float {
-  0%,
-  100% {
+  0% {
     transform: translateY(0) rotate(-3deg);
   }
   50% {
     transform: translateY(-34rpx) rotate(3deg);
   }
+  100% {
+    transform: translateY(0) rotate(-3deg);
+  }
 }
 @keyframes skin-twinkle {
-  from {
+  0% {
     opacity: 0.3;
     transform: scale(0.7);
   }
-  to {
+  100% {
     opacity: 1;
     transform: scale(1.1);
   }
 }
+
 .page .world .world-title {
-  font-size: clamp(68rpx, 4.3vw, 100rpx);
+  font-size: clamp(70.4rpx, 5.5vw, 134.4rpx);
   font-weight: 900;
-  line-height: 1.2;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
   color: #111;
-  margin: 24rpx 0;
-}
-.page .world .hero-highlight {
-  background: #ffd43b;
-  box-shadow:
-    10rpx 0 #ffd43b,
-    -6rpx 0 #ffd43b;
-}
-.page .world .world-title {
-  font-size: clamp(64rpx, 3.8vw, 86rpx);
-  margin: 24rpx 0;
+  margin: 0;
 }
 .page .world .hero-highlight {
   display: inline-block;
@@ -86,14 +85,7 @@
   padding: 0 0.14em;
   box-shadow: 10rpx 10rpx #111;
 }
-.page .world .world-title {
-  font-size: clamp(70.4rpx, 5.5vw, 134.4rpx);
-  font-weight: 900;
-  line-height: 1.15;
-  letter-spacing: -0.01em;
-  margin: 0;
-}
-/* Semantic colors shared with native WXSS by build-miniprogram.mjs. */
+
 .kind-task {
   --card-accent: #ffda32;
   --card-paper: #fff6ce;
@@ -152,4 +144,6 @@
 .ddl-item.tone-week { --deadline-tone: #fff1ad; }
 .ddl-item.tone-fortnight { --deadline-tone: #ddedc8; }
 .ddl-item.tone-month { --deadline-tone: #dcecf2; }
-.ddl-item.tone-later, .ddl-item.tone-done { --deadline-tone: #eef0ef; }
+.ddl-item.tone-later { --deadline-tone: #eef0ef; }
+.ddl-item.tone-done { --deadline-tone: #eef0ef; }
+
