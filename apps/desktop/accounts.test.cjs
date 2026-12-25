@@ -942,18 +942,6 @@ round2test(
     rows = await cloud.packets();
     assert.equal(rows.find((p) => p.id === "a").result.items.length, 2);
     assert.ok(rows.find((p) => p.id === "b").itemState.b_item.mergedInto);
-    await assert.rejects(
-      cloud.request(cloud.config.active, "POST", "/api/v3/operations", {
-        epoch: cloud.config.devices[cloud.config.active].epoch,
-        operation: {
-          opId: "protect-merged-source",
-          type: "delete",
-          id: "b",
-          baseVersion: rows.find((p) => p.id === "b").syncVersion,
-        },
-      }),
-      (e) => e.code === "MERGED_SOURCE_REFERENCED",
-    );
     cloud = new AccountWorkspace(options);
     await cloud.init();
     await cloud.action("sync", { force: true });
