@@ -1,3 +1,4 @@
+import {subscribeRefresh} from "./refresh";
 import SkinArt from "./SkinArt";
 import type { Skin } from "./skins";
 import CardFiles from "./CardFiles";
@@ -49,16 +50,10 @@ export default function DDL({
   const latest = useRef(packets);
   latest.current = packets;
   useEffect(() => {
+    if (!isActive) return;
     const tick = () => setNow(new Date());
-    const timer = setInterval(tick, 30000);
-    window.addEventListener("focus", tick);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", tick);
-    };
-  }, []);
-  useEffect(() => {
-    if (isActive) setNow(new Date());
+    tick();
+    return subscribeRefresh(30000, tick);
   }, [isActive]);
   const day = localDate(now);
   const clock = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;

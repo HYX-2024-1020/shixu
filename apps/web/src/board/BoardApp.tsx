@@ -112,7 +112,8 @@ function Contents({ floating }: { floating: boolean }) {
           if (active) setError(e.message);
         });
     refresh();
-    const unsubscribe = host.onChanged(refresh);
+    const unsubscribe =
+      host.onWindowChanged?.(refresh) ?? host.onChanged(refresh);
     return () => {
       active = false;
       unsubscribe();
@@ -315,17 +316,11 @@ function Contents({ floating }: { floating: boolean }) {
       </div>
       <div className="sx-host-layout">
         <div className="sx-board-content">
-          <div hidden={view !== "strip"}>
-            <StripBoard floating={floating} />
-          </div>
-          <div hidden={view !== "rail"}>
-            <RailBoard floating={floating} />
-          </div>
-          <div hidden={view !== "panel"}>
-            <LibraryPanel floating={floating} />
-          </div>
-          <div hidden={view !== "ddl"}>
-            <DdlPanel />
+          <div key={view}>
+            {view === "strip" && <StripBoard floating={floating} />}
+            {view === "rail" && <RailBoard floating={floating} />}
+            {view === "panel" && <LibraryPanel floating={floating} />}
+            {view === "ddl" && <DdlPanel />}
           </div>
         </div>
         {!floating ? (
@@ -446,7 +441,8 @@ function Contents({ floating }: { floating: boolean }) {
                 </label>
                 {!settings.shortcutAvailable ? (
                   <small role="status">
-                    快捷键 {settings.shortcutLabel} 已被占用，可通过主程序打开看板。
+                    快捷键 {settings.shortcutLabel}{" "}
+                    已被占用，可通过主程序打开看板。
                   </small>
                 ) : null}
               </details>

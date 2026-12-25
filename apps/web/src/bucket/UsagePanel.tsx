@@ -7,16 +7,13 @@ import {
   type UsageRecord,
 } from "../../../../packages/shared/usage.mjs";
 import { getBalance, modelLabel, type Balance } from "./model-api";
-import type { Health } from "./service";
 export default function UsagePanel({
   records,
   apiKey,
-  health,
   notify,
 }: {
   records: UsageRecord[];
   apiKey: string;
-  health: Health | null;
   notify: (s: string) => void;
 }) {
   const total = usageTotals(records),
@@ -33,7 +30,7 @@ export default function UsagePanel({
   return (
     <section className="bucket-usage" aria-label="用量与费用">
       <div className="usage-heading">
-        <h3>{health ? "个人服务累计" : "本机累计"}</h3>
+        <h3>本机累计</h3>
         <span>人民币估算</span>
       </div>
       <p className="usage-amount">
@@ -55,7 +52,7 @@ export default function UsagePanel({
       )}
       <p className="usage-scope">
         从用量统计功能上线开始记录，包含分段、跨次关联、合并与修复。历史消耗无法补齐；仅统计此
-        {health ? "个人服务" : "浏览器"}的调用，包含在此使用的不同密钥。
+        浏览器的调用，包含在此使用的不同密钥。
       </p>
       <details>
         <summary>计费依据与最近调用</summary>
@@ -94,11 +91,11 @@ export default function UsagePanel({
             : "账户余额未查询"}
         </span>
         <button
-          disabled={busy || (health ? !health.authenticated : !apiKey.trim())}
+          disabled={busy || !apiKey.trim()}
           onClick={async () => {
             setBusy(true);
             try {
-              const rows = await getBalance(apiKey, health);
+              const rows = await getBalance(apiKey);
               if (currentKey.current === apiKey) setBalance(rows);
             } catch (error) {
               notify(error instanceof Error ? error.message : "读取余额失败");

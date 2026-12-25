@@ -50,15 +50,26 @@ class CloudWorkspace {
     }
   }
   serial(fn) {
-    const result = this.tail.catch(() => {}).then(fn);
-    this.tail = result;
+    const result = this.tail.then(fn);
+    // Keep ordering without pinning the last IPC payload in memory.
+    this.tail = result.then(() => {}, () => {});
     return result;
+  }
+  lease() {
+    return `${this.config.active}#${this.identityGeneration || 0}`;
+  }
+  // Only trusted in-process callers may use call() with a bare workspace.
+  async callLeased(method, value, lease) {
+    if (lease !== this.lease()) throw Error("资料空间已切换，请重新打开窗口");
+    return this.call(method, value, this.config.active);
   }
   async configure(next) {
     atomic(
       path.join(this.root, "connection.enc"),
       await this.seal(JSON.stringify(next)),
     );
+    if (this.config.active !== next.active)
+      this.identityGeneration = (this.identityGeneration || 0) + 1;
     this.config = next;
     this.lastError = "";
   }
@@ -206,11 +217,10 @@ class CloudWorkspace {
   }
   async upload(base, cache, packetId, attachments, epoch) {
     for (const a of attachments) {
-      const file = cache.file("files/" + a.hash);
       // A remote-only original already has a validated server reference.
-      if (!fs.existsSync(file)) continue;
-      const bytes = fs.readFileSync(file);
-      if (hash(bytes) !== a.hash || bytes.length !== a.size)
+      const bytes = await cache.readAttachment(a.hash);
+      if (!bytes) continue;
+      if (bytes.length !== a.size)
         throw Error("原件校验失败：" + a.name);
       const result = await this.request(
         base,
@@ -231,12 +241,12 @@ class CloudWorkspace {
         throw Error("服务端原件确认不一致");
     }
   }
-  async packets() {
+  async packets(options) {
     const { client, cache } = this.space();
-    const boardSources=boardSourceIds(client.records().map(r=>r.data));
+    const records = client.records();
+    const boardSources = boardSourceIds(records.map((r) => r.data));
     return Promise.all(
-      client
-        .records()
+      records
         .filter((r) => !r.purged && r.data)
         .map(async (r) => {
           const p = {
@@ -259,24 +269,11 @@ class CloudWorkspace {
               this.config.devices[this.config.active]?.deviceId,
             deletedAt: r.deletedAt || undefined,
           };
-          p.attachments = await Promise.all(
-            p.attachments.map(async (a) => {
-              if (!/^[a-f0-9]{64}$/.test(a.hash)) return a;
-              const file = cache.file("files/" + a.hash);
-              const volatile = cache.volatileOriginals.get(a.hash);
-              if (volatile)
-                return {
-                  ...a,
-                  bytes: Uint8Array.from(volatile).buffer,
-                  localSaved: false,
-                };
-              if (!fs.existsSync(file)) return a;
-              const bytes = fs.readFileSync(file);
-              if (hash(bytes) !== a.hash || bytes.length !== a.size)
-                throw Error("本机原件校验失败：" + a.name);
-              return { ...a, bytes: Uint8Array.from(bytes).buffer };
-            }),
-          );
+          p.attachments = cache.descriptors(p.attachments);
+          if (options?.includeBytes === true)
+            p.attachments = await Promise.all(p.attachments.map(async (a) =>
+              a.hasLocalOriginal ? (await cache.decode([a]))[0] : a
+            ));
           return p;
         }),
     );
@@ -356,7 +353,9 @@ class CloudWorkspace {
         ? this.local.cleanup()
         : this.local.call(method, value);
     const { client, cache } = space;
-    if (method === "packets") return this.packets();
+    if (method === "packets") return this.packets(value);
+    if (method === "readAttachment" || method === "readAttachments")
+      return cache.call(method, value);
     if (method === "savePackets") {
       const boardSources=boardSourceIds(client.records().map(r=>r.data));
       // Persist originals before queuing their references. An interrupted save can only leave an unreferenced cache file.
@@ -423,19 +422,14 @@ class CloudWorkspace {
           } else {
             if (!/^[a-f0-9]{64}$/.test(a.hash))
               throw Error("原件缺失：" + a.name);
-            const localFile = cache.file("files/" + a.hash);
-            if (fs.existsSync(localFile)) {
-              const bytes = fs.readFileSync(localFile);
-              if (bytes.length !== a.size || hash(bytes) !== a.hash)
+            if (!prior?.data?.attachments?.some(
+              (old) => old.id === a.id && old.hash === a.hash && old.size === a.size
+            )) {
+              const bytes = await cache.readAttachment(a.hash);
+              if (!bytes) throw Error("原件缺失：" + a.name);
+              if (bytes.length !== a.size)
                 throw Error("本机原件校验失败，未提交损坏的引用：" + a.name);
             }
-            if (
-              !fs.existsSync(cache.file("files/" + a.hash)) &&
-              !prior?.data?.attachments?.some(
-                (old) => old.id === a.id && old.hash === a.hash,
-              )
-            )
-              throw Error("原件缺失：" + a.name);
             descriptor = {
               id: a.id,
               name: a.name,

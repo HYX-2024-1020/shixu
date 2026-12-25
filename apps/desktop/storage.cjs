@@ -1,3 +1,4 @@
+const { existsSync } = require("node:fs");
 const fs = require("node:fs/promises");
 const { boardSourceIds } = require("./board-links.cjs");
 const path = require("node:path");
@@ -186,8 +187,11 @@ class DesktopStore {
     return path.join(this.root, name);
   }
   serial(action) {
-    const operation = this.tail.catch(() => {}).then(action);
-    this.tail = operation;
+    const operation = this.tail.then(action);
+    this.tail = operation.then(
+      () => {},
+      () => {},
+    );
     return operation;
   }
   async load() {
@@ -219,9 +223,46 @@ class DesktopStore {
     }
     await fs.rename(temporary, target);
   }
-  async encode(attachments) {
+  descriptors(attachments) {
+    return attachments.map(({ bytes, blob, ...a }) => {
+      const volatile = this.volatileOriginals.has(a.hash);
+      return {
+        ...a,
+        hasLocalOriginal:
+          volatile ||
+          (/^[a-f0-9]{64}$/.test(a.hash) &&
+            existsSync(this.file("files/" + a.hash))),
+        ...(volatile ? { localSaved: false } : {}),
+      };
+    });
+  }
+  async readAttachment(hash) {
+    if (typeof hash !== "string" || !/^[a-f0-9]{64}$/i.test(hash))
+      throw Error("原件哈希无效");
+    hash = hash.toLowerCase();
+    const volatile = this.volatileOriginals.get(hash);
+    let bytes = volatile;
+    if (!bytes) {
+      const file = this.file("files/" + hash);
+      try {
+        if (
+          !(await fs.lstat(path.dirname(file))).isDirectory() ||
+          !(await fs.lstat(file)).isFile()
+        )
+          throw Error("原件路径无效");
+        bytes = await fs.readFile(file);
+      } catch (error) {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      }
+    }
+    if (crypto.createHash("sha256").update(bytes).digest("hex") !== hash)
+      throw Error("原件校验失败，请从备份恢复");
+    return volatile ? Buffer.from(bytes) : bytes;
+  }
+  async encode(attachments, previous = []) {
     return Promise.all(
-      attachments.map(async ({ bytes, blob, ...a }) => {
+      attachments.map(async ({ bytes, blob, hasLocalOriginal, ...a }) => {
         if (bytes) {
           const data = Buffer.from(bytes),
             hash = crypto.createHash("sha256").update(data).digest("hex");
@@ -240,27 +281,17 @@ class DesktopStore {
         }
         if (!/^[a-f0-9]{64}$/.test(a.hash))
           throw new Error("附件原件缺失：" + a.name);
-        await fs
-          .readFile(this.file("files/" + a.hash))
-          .then((data) => {
-            if (
-              crypto.createHash("sha256").update(data).digest("hex") !==
-                a.hash ||
-              data.length !== a.size
-            )
-              throw Error("原件校验失败：" + a.name);
-          })
-          .catch((e) => {
-            const data = this.volatileOriginals.get(a.hash);
-            if (
-              data &&
-              data.length === a.size &&
-              crypto.createHash("sha256").update(data).digest("hex") === a.hash
-            )
-              return;
-            if (e.code !== "ENOENT") throw e;
-            throw new Error("原件已清理或缺失，无法恢复：" + a.name);
-          });
+        // An edit to an existing reference never consumes the original.
+        if (
+          !previous.some(
+            (old) =>
+              old.id === a.id && old.hash === a.hash && old.size === a.size,
+          )
+        ) {
+          const data = await this.readAttachment(a.hash);
+          if (!data) throw Error("原件已清理或缺失，无法恢复：" + a.name);
+          if (data.length !== a.size) throw Error("原件校验失败：" + a.name);
+        }
         return a;
       }),
     );
@@ -304,17 +335,11 @@ class DesktopStore {
   async decode(attachments) {
     return Promise.all(
       attachments.map(async (a) => {
-        let bytes;
-        try {
-          bytes = await fs.readFile(this.file("files/" + a.hash));
-        } catch (e) {
-          bytes = this.volatileOriginals.get(a.hash);
-          if (!bytes && this.allowVolatileOriginals && a.localSaved === false)
-            return { ...a, error: "本机原件未保存；请从云端下载或重新选择" };
-          if (!bytes) throw e;
-        }
-        if (crypto.createHash("sha256").update(bytes).digest("hex") !== a.hash)
-          throw new Error("原件校验失败：" + a.name + "；请从备份恢复");
+        const bytes = await this.readAttachment(a.hash);
+        if (!bytes && this.allowVolatileOriginals && a.localSaved === false)
+          return { ...a, error: "本机原件未保存；请从云端下载或重新选择" };
+        if (!bytes) throw Error("原件缺失：" + a.name);
+        if (bytes.length !== a.size) throw Error("原件校验失败：" + a.name);
         return { ...a, bytes: Uint8Array.from(bytes).buffer };
       }),
     );
@@ -331,17 +356,33 @@ class DesktopStore {
     this.localSaveError =
       "本机原件保存失败，仅本次会话可用；请检查云端保存结果，关闭前另存副本";
   }
+  packets(options) {
+    return this.call("packets", options);
+  }
   call(method, value) {
     return this.serial(async () => {
+      if (method === "readAttachment") return this.readAttachment(value?.hash);
+      if (method === "readAttachments") {
+        if (!Array.isArray(value)) throw Error("原件列表无效");
+        const results = new Map();
+        for (const hash of new Set(value))
+          results.set(hash, await this.readAttachment(hash));
+        return value.map((hash) => results.get(hash));
+      }
       const state = await this.load();
-      const boardSources=boardSourceIds(state.packets);
+      const boardSources = boardSourceIds(state.packets);
       switch (method) {
         case "packets":
           return Promise.all(
             state.packets.map(async (p) => ({
               ...p,
-              ...(boardSources.has(p.id)?{localVersion:p.localVersion||0}:{}),
-              attachments: await this.decode(p.attachments),
+              ...(boardSources.has(p.id)
+                ? { localVersion: p.localVersion || 0 }
+                : {}),
+              attachments:
+                value?.includeBytes === true
+                  ? await this.decode(p.attachments)
+                  : this.descriptors(p.attachments),
             })),
           );
         case "usage":
@@ -375,7 +416,13 @@ class DesktopStore {
               );
             const index = state.packets.findIndex((x) => x.id === p.id);
             const previous = state.packets[index];
-            if(previous && p.localVersion!==undefined && p.localVersion!==(previous.localVersion||0) && boardSources.has(p.id))throw Error('来源已有新修改，请刷新后重试；本次输入尚未保存');
+            if (
+              previous &&
+              p.localVersion !== undefined &&
+              p.localVersion !== (previous.localVersion || 0) &&
+              boardSources.has(p.id)
+            )
+              throw Error("来源已有新修改，请刷新后重试；本次输入尚未保存");
             state.attachmentTombstones = [
               ...new Set([
                 ...(state.attachmentTombstones || []),
@@ -407,8 +454,13 @@ class DesktopStore {
               });
             const encoded = {
               ...p,
-              ...(p.localVersion!==undefined?{localVersion:(previous?.localVersion||0)+1}:{}),
-              attachments: await this.encode(attachments),
+              ...(p.localVersion !== undefined
+                ? { localVersion: (previous?.localVersion || 0) + 1 }
+                : {}),
+              attachments: await this.encode(
+                attachments,
+                previous?.attachments,
+              ),
             };
             if (previous?.itemState)
               for (const [id, meta] of Object.entries(previous.itemState))
@@ -469,9 +521,10 @@ class DesktopStore {
         );
       }
       if (method === "savePackets")
-        return value.map((p) =>
-          state.packets.find((saved) => saved.id === p.id),
-        );
+        return value.map((p) => {
+          const saved = state.packets.find((row) => row.id === p.id);
+          return { ...saved, attachments: this.descriptors(saved.attachments) };
+        });
       if (method === "saveDraft") return state.draft;
     });
   }

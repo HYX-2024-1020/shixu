@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 async function seed(p: Page) {
-  await p.goto("/admin-test/");
+  await p.goto("/");
   await expect(p.getByLabel("往桶里放入内容")).toBeEnabled();
   await p.evaluate(async () => {
     const store = await import("/src/bucket/store.ts");
@@ -74,18 +74,21 @@ test("native touch swipes over card bodies scroll after a pause; grips still reo
   const main = page.locator(".bucket-main");
   async function swipeBody(selector: string, hold: number) {
     const body = page.locator(selector).first();
-    await body.scrollIntoViewIfNeeded();
+    await body.evaluate((el) =>
+      el.scrollIntoView({ block: "center", behavior: "instant" }),
+    );
     const box = (await body.boundingBox())!;
-    const bounds = (await main.boundingBox())!;
     const x = box.x + box.width / 2,
-      y = Math.min(box.y + box.height / 2, bounds.y + bounds.height - 30);
-    expect(
-      await page.evaluate(
-        ({ x, y }) =>
-          !!document.elementFromPoint(x, y)?.closest(".result-card,.ddl-item"),
-        { x, y },
-      ),
-    ).toBe(true);
+      y = box.y + box.height / 2;
+    await expect
+      .poll(() =>
+        page.evaluate(
+          ({ x, y }) =>
+            !!document.elementFromPoint(x, y)?.closest(".card-open"),
+          { x, y },
+        ),
+      )
+      .toBe(true);
     const before = await main.evaluate((el) => el.scrollTop);
     await gesture(x, y, -150, hold);
     await expect

@@ -1,3 +1,4 @@
+import { readAttachmentBlob } from "./store";
 import { extractFile } from "./files";
 import {
   requestJSON,
@@ -319,7 +320,8 @@ export async function ingestAttachment(
       await checkpoint?.({ sources: [...sources], coverage: [...coverage] });
     }
   }
-  if (a.blob) await read(a.blob, a.name, a.id);
+  const blob = await readAttachmentBlob(a).catch(() => undefined);
+  if (blob) await read(blob, a.name, a.id);
   else
     coverage.push({
       attachmentId: a.id,

@@ -190,19 +190,28 @@ else {
       });
       ipcMain.handle("workspace", (event) => {
         validSender(event);
-        return cloud.config.active;
+        return cloud.lease();
       });
       ipcMain.handle("cloud", async (event, action, value) => {
         validSender(event);
-        if(['login','local','register','logout','claim','resume'].includes(action)&&boardWindow?.win&&!boardWindow.win.isDestroyed())await boardWindow.win.webContents.executeJavaScript('window.flushBoardDraft?.()');
-        const identity=boardWindow?.service.lease();
-        const result=await cloud.action(action, value);
-        if(boardWindow&&identity!==boardWindow.service.lease()) {boardWindow.win?.destroy();boardWindow.win=undefined;}
-        return result;
+        if (
+          ["activate", "login", "local", "register", "logout", "claim", "resume", "connect"].includes(action) &&
+          boardWindow?.win && !boardWindow.win.isDestroyed()
+        )
+          await boardWindow.win.webContents.executeJavaScript("window.flushBoardDraft?.()");
+        const identity = cloud.lease();
+        try {
+          return await cloud.action(action, value);
+        } finally {
+          if (boardWindow && identity !== cloud.lease()) {
+            boardWindow.win?.destroy();
+            boardWindow.win = undefined;
+          }
+        }
       });
       ipcMain.handle("store", async (event, method, value, lease) => {
         validSender(event);
-        return cloud.serial(() => cloud.call(method, value, lease));
+        return cloud.store(method, value, lease);
       });
       ipcMain.handle("archive", async (event, bytes, extension) => {
         validSender(event);

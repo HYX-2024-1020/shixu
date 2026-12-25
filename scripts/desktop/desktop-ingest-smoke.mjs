@@ -44,7 +44,10 @@ try {
     await page.evaluate(async () =>
       Array.from(
         new Uint8Array(
-          (await window.desktop.store("packets"))[0].attachments[0].bytes,
+          await window.desktop.store(
+            "readAttachment",
+            (await window.desktop.store("packets"))[0].attachments[0],
+          ),
         ),
       ),
     ),
@@ -61,7 +64,10 @@ try {
     await page.evaluate(async () =>
       Array.from(
         new Uint8Array(
-          (await window.desktop.store("packets"))[0].attachments[0].bytes,
+          await window.desktop.store(
+            "readAttachment",
+            (await window.desktop.store("packets"))[0].attachments[0],
+          ),
         ),
       ),
     ),

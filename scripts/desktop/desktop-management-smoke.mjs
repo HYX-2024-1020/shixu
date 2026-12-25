@@ -170,7 +170,8 @@ try {
   await edited
     .getByRole("button", { name: "查看 人工确认后的标题", exact: true })
     .click();
-  await edited
+  await page
+    .getByRole("dialog", { name: "事项详情" })
     .getByRole("button", { name: "采纳为行动", exact: true })
     .evaluate((button) => {
       for (let i = 0; i < 5; i++) button.click();
@@ -227,8 +228,12 @@ try {
   assert.equal(
     await page.evaluate(
       async () =>
-        (await window.desktop.store("packets"))[0].attachments[0].bytes
-          .byteLength,
+        (
+          await window.desktop.store(
+            "readAttachment",
+            (await window.desktop.store("packets"))[0].attachments[0],
+          )
+        ).byteLength,
     ),
     3,
   );

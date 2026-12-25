@@ -1,12 +1,11 @@
-import { useState } from "react";
-import { useBoard } from "./BoardProvider";
+import { useBoard, useViewState } from "./BoardProvider";
 import { LongPlans } from "./LongPlans";
 import { ShortPlans } from "./ShortPlans";
 import type { PlanTab } from "../types/board";
 
 export function RailBoard({ floating = false }: { floating?: boolean } = {}) {
   const { activePlan } = useBoard();
-  const [tab, setTab] = useState<PlanTab>("short");
+  const [tab, setTab] = useViewState<PlanTab>("RailBoard.tab", "short");
 
   return (
     <div className="sx-rail-wrap" data-testid="rail-board">

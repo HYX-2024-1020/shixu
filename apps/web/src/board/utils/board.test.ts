@@ -1,3 +1,4 @@
+import { refreshSchedule } from "./refresh";
 import { describe, expect, it, vi } from "vitest";
 import type { BoardSnapshot, BoardTask } from "../types/board";
 import {
@@ -97,6 +98,46 @@ it("按 ID 查找，来源任务移除引用，手动与步骤任务保留删除
     expect(original.tasks).toHaveLength(3);
     expect(original.tasks.every((t) => !t.deletedAt)).toBe(true);
   } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("合并焦点和窗口通知，隐藏时暂停，读取期间只补刷一次", async () => {
+  vi.useFakeTimers();
+  let visible = true;
+  let finish!: () => void;
+  const refresh = vi.fn(async () => {});
+  refresh.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const schedule = refreshSchedule(refresh, () => visible, 5000);
+  try {
+    schedule.request();
+    schedule.request();
+    await vi.advanceTimersByTimeAsync(200);
+    schedule.request();
+    schedule.request();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    finish();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    visible = false;
+    schedule.request();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    visible = true;
+    schedule.request();
+    await vi.advanceTimersByTimeAsync(5200);
+    expect(refresh).toHaveBeenCalledTimes(4);
+    schedule.stop();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(refresh).toHaveBeenCalledTimes(4);
+  } finally {
+    schedule.stop();
     vi.useRealTimers();
   }
 });

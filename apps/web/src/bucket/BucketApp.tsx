@@ -1,17 +1,9 @@
 import AccountConnection from "./AccountConnection";
-import BoardApp from '../board/BoardApp';
+import BoardApp from "../board/BoardApp";
 import { errorMessage } from "./error-message";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import {
-  ArrowDown,
-  ArrowUpRight,
-  LoaderCircle,
-  Paperclip,
-  Palette,
-  Sparkles,
-  X,
-} from "lucide-react";
+import { ArrowUpRight, LoaderCircle, Palette, Sparkles, X } from "lucide-react";
 import {
   DEFAULT_MODEL,
   organizePacket,
@@ -25,7 +17,6 @@ import {
   putPacket,
   putPackets,
   readDraft,
-  writeDraft,
   allUsage,
   putUsage,
   removePacket,
@@ -38,25 +29,13 @@ import {
   itemMap,
   filterLiveLinks,
 } from "../../../../packages/shared/relations.mjs";
-import {
-  detectService,
-  serviceRequest,
-  uploadPacket,
-  type Health,
-} from "./service";
-import {
-  samplePacket,
-  sampleRelations,
-  SAMPLE_TEXT,
-  SAMPLE_FILE,
-} from "./demo";
+import CaptureComposer, { type ComposerHandle } from "./CaptureComposer";
+import { subscribeRefresh } from "./refresh";
+import { samplePacket, sampleRelations } from "./demo";
 import Connection from "./Connection";
 import InstallGuide from "./InstallGuide";
-import { ADMIN_TEST, EDITION_HOME } from "./edition";
-import "./admin-test.css";
 import DeliverySources from "./DeliverySources";
 import ItemDialog from "./ItemDialog";
-import { useTransientUI } from "./useTransientUI";
 import type { Packet, Attachment, ItemState } from "./types";
 import { chatWithItem } from "./item-chat";
 import DDL from "./DDL";
@@ -78,14 +57,12 @@ import "./card-palette.css";
 import "./card-visuals.css";
 import "./skin-motion.css";
 import "./skins.css";
-import { ingestAttachment, supportedFiles, type Coverage } from "./ingest";
+import { ingestAttachment, type Coverage } from "./ingest";
 
 const DEMO = new URLSearchParams(location.search).has("preview");
 const CONFIG_KEY = DEMO
   ? "shixu-bucket-connection-demo"
-  : ADMIN_TEST
-    ? "shixu-admin-test-connection"
-    : "shixu-bucket-connection";
+  : "shixu-bucket-connection";
 function initialConfig() {
   if (window.desktop)
     return { key: "", model: DEFAULT_MODEL, rememberKey: false };
@@ -111,50 +88,6 @@ function message(error: unknown) {
   return "暂时没整理好，内容已经保留";
 }
 
-// 单个附件不合规时跳过它；再加入会超出数量或容量上限时停止接收后续文件。
-function collectAttachments(
-  attachments: Attachment[],
-  files: FileList | File[],
-  cloudActive: boolean,
-  notify: (message: string) => void,
-): Attachment[] {
-  const next = [...attachments];
-  for (const file of Array.from(files)) {
-    const cloud = !!window.desktop && cloudActive;
-    const fileLimitMiB = cloud ? 10 : 32;
-    const batchLimitMiB = cloud ? 20 : 96;
-    if (file.size > fileLimitMiB * 1024 * 1024) {
-      notify(`${file.name} 超过${fileLimitMiB} MiB，请选择较小的文件`);
-      continue;
-    }
-    if (next.length >= 8) {
-      notify("一次最多放入8个附件");
-      break;
-    }
-    if (
-      next.reduce((n, a) => n + a.size, 0) + file.size >
-      batchLimitMiB * 1024 * 1024
-    ) {
-      notify(`这一组附件合计不能超过${batchLimitMiB} MiB`);
-      break;
-    }
-    if (file.name.length > 200) {
-      notify("文件名过长，请缩短后重试");
-      continue;
-    }
-    next.push({
-      id: crypto.randomUUID(),
-      name: file.name,
-      size: file.size,
-      type: file.type,
-      blob: file,
-    });
-    if (!supportedFiles.test(file.name))
-      notify(`${file.name} 已保存为附件；此格式暂不能提取内容`);
-  }
-  return next;
-}
-
 function createPendingPacket(text: string, attachments: Attachment[]): Packet {
   const at = new Date().toISOString();
   return {
@@ -174,16 +107,19 @@ function createPendingPacket(text: string, attachments: Attachment[]): Packet {
 }
 
 export default function BucketApp() {
-  const [boardOpened,setBoardOpened]=useState(false);
+  const [boardOpened, setBoardOpened] = useState(false);
   const [skinMarket, setSkinMarket] = useState(false);
   const [feedSignal, setFeedSignal] = useState(0);
   const [skinCollection, setSkinCollection] = useState(() =>
     loadSkinCollection(skinStorageKey(DEMO)),
   );
-  const activeSkin =
-    [...BUILTIN_SKINS, ...skinCollection.custom].find(
-      (skin) => skin.id === skinCollection.selected,
-    ) || BUILTIN_SKINS[0];
+  const activeSkin = useMemo(
+    () =>
+      [...BUILTIN_SKINS, ...skinCollection.custom].find(
+        (skin) => skin.id === skinCollection.selected,
+      ) || BUILTIN_SKINS[0],
+    [skinCollection],
+  );
   function changeSkins(next: SkinCollection) {
     saveSkinCollection(skinStorageKey(DEMO), next);
     setSkinCollection(next);
@@ -195,8 +131,21 @@ export default function BucketApp() {
     results: 0,
   });
   const clearFocus = useCallback(() => setFocusPacket(""), []);
-  const openBoardSource=useCallback((id:string)=>{try {const [packetId]=JSON.parse(id);setFocusPacket(packetId);setWorkspace('results');} catch {}},[]);
-  useEffect(()=>window.desktop?.board?.onSource?.(packetId=>{setFocusPacket(packetId);setWorkspace('results');}),[]);
+  const openBoardSource = useCallback((id: string) => {
+    try {
+      const [packetId] = JSON.parse(id);
+      setFocusPacket(packetId);
+      setWorkspace("results");
+    } catch {}
+  }, []);
+  useEffect(
+    () =>
+      window.desktop?.board?.onSource?.((packetId) => {
+        setFocusPacket(packetId);
+        setWorkspace("results");
+      }),
+    [],
+  );
   const workspaceMotion = useRef<ViewTransition | null>(null);
   const workspaceSequence = useRef(0);
   function goWorkspace(next: string, packetId?: string) {
@@ -239,10 +188,11 @@ export default function BucketApp() {
     );
     return () => cancelAnimationFrame(frame);
   }, [currentCaptureId]);
-  const [draftStatus, setDraftStatus] = useState("正在恢复本机资料…");
+  const composer = useRef<ComposerHandle>(null);
+  const openRecords = useCallback(() => setRecordsOpen(true), []);
+  const openTasks = useCallback(() => setTasksOpen(true), []);
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [dropVisible, setDropVisible] = useState(false);
   const [receiptLimit, setReceiptLimit] = useState(20);
   const [initial] = useState(initialConfig),
     [apiKey, setApiKey] = useState(initial.key),
@@ -250,8 +200,6 @@ export default function BucketApp() {
     [remember, setRemember] = useState(initial.rememberKey);
   const [packets, setPackets] = useState<Packet[]>([]),
     [usage, setUsage] = useState<UsageRecord[]>([]),
-    [text, setText] = useState(""),
-    [attachments, setAttachments] = useState<Attachment[]>([]),
     [loaded, setLoaded] = useState(false),
     [settings, setSettings] = useState(false),
     [toast, setToast] = useState(""),
@@ -259,24 +207,11 @@ export default function BucketApp() {
     [drag, setDrag] = useState(false),
     [submitting, setSubmitting] = useState(false),
     [online, setOnline] = useState(navigator.onLine),
-    [health, setHealth] = useState<Health | null>(null),
     [progress, setProgress] = useState(""),
     [workingId, setWorkingId] = useState("");
-  useTransientUI(drag, () => setDrag(false));
-  useEffect(() => {
-    if (drag) {
-      setDropVisible(true);
-      return;
-    }
-    const timer = setTimeout(() => setDropVisible(false), 150);
-    return () => clearTimeout(timer);
-  }, [drag]);
   const linkedItems = useMemo(() => itemMap(packets), [packets]);
   const packetsRef = useRef<Packet[]>([]),
     working = useRef(false),
-    syncing = useRef(false),
-    input = useRef<HTMLInputElement>(null),
-    textarea = useRef<HTMLTextAreaElement>(null),
     submitLock = useRef(false),
     toastTimer = useRef<number>(0);
   const notify = useCallback((value: string) => {
@@ -284,16 +219,19 @@ export default function BucketApp() {
     clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(""), 7000);
   }, []);
-  const refreshCloudCards = useCallback(async (isCurrent: () => boolean = () => true) => {
-    if (!isCurrent() || working.current || submitLock.current) return false;
-    const rows = await allPackets();
-    if (isCurrent() && !working.current && !submitLock.current) {
-      packetsRef.current = rows;
-      setPackets(rows);
-      return true;
-    }
-    return false;
-  }, []);
+  const refreshCloudCards = useCallback(
+    async (isCurrent: () => boolean = () => true) => {
+      if (!isCurrent() || working.current || submitLock.current) return false;
+      const rows = await allPackets();
+      if (isCurrent() && !working.current && !submitLock.current) {
+        packetsRef.current = rows;
+        setPackets(rows);
+        return true;
+      }
+      return false;
+    },
+    [],
+  );
   const refreshWorld = useCallback(async () => {
     const desktop = window.desktop;
     if (!desktop || refreshingCards) return;
@@ -314,38 +252,50 @@ export default function BucketApp() {
       if (!refreshed) notify("正在保存资料，请稍后刷新");
       else if (!updated) notify("已刷新本机卡片。联网后可同步双端。");
       else if (!updated.base) notify("已刷新本机卡片。登录拾序后可同步双端。");
-      else if (updated.error) notify("已刷新本机卡片，同步未完成：" + updated.error);
+      else if (updated.error)
+        notify("已刷新本机卡片，同步未完成：" + updated.error);
       else if (updated.conflicts.length) notify("卡片已刷新，有同步冲突待处理");
       else if (updated.pending) notify("卡片已刷新，仍有资料等待上传");
       else notify("卡片已刷新，双端同步完成");
     } catch (error) {
-      notify((refreshed ? "已刷新本机卡片，同步未完成：" : "刷新未全部完成：") + message(error));
+      notify(
+        (refreshed ? "已刷新本机卡片，同步未完成：" : "刷新未全部完成：") +
+          message(error),
+      );
     } finally {
       setRefreshingCards(false);
     }
   }, [notify, refreshingCards, refreshCloudCards]);
   useEffect(() => {
     if (!loaded || !window.desktop) return;
-    void window.desktop
-      .cloud("sync")
-      .then((state) => {
-        if (state.base && !state.materialConsentAccepted) setSettings(true);
-        if (!state.base && !localStorage.getItem("shixu.local-onboarding"))
-          setFirstUse(true);
-      })
-      .catch(() => {});
-  }, [loaded]);
-  useEffect(() => {
-    if (!loaded || !window.desktop) return;
     let stopped = false,
       busy = false;
-    const refresh = async () => {
+    let first = true;
+    let nextCleanup = Date.now() + 3600000;
+    const refresh = async (wake = false) => {
       if (busy || working.current || submitLock.current) return;
       busy = true;
       try {
         const state = await window.desktop!.cloud("status");
+        if (stopped) return;
         setCloudActive(!!state.base);
-        if (!state.base) return;
+        if (!state.base) {
+          if (first && !localStorage.getItem("shixu.local-onboarding"))
+            setFirstUse(true);
+          first = false;
+          setCloudReady(false);
+          setCloudUsage(null);
+          if (wake || Date.now() >= nextCleanup) {
+            if (Date.now() >= nextCleanup) {
+              await window.desktop!.store("cleanup");
+              nextCleanup = Date.now() + 3600000;
+            }
+            await refreshCloudCards(() => !stopped);
+          }
+          return;
+        }
+        if (first && !state.materialConsentAccepted) setSettings(true);
+        first = false;
         let updated;
         try {
           updated = await window.desktop!.cloud("sync");
@@ -379,14 +329,10 @@ export default function BucketApp() {
       }
     };
     void refresh();
-    const timer = setInterval(() => void refresh(), 8000);
-    window.addEventListener("online", refresh);
-    window.addEventListener("focus", refresh);
+    const unsubscribe = subscribeRefresh(8000, refresh);
     return () => {
       stopped = true;
-      clearInterval(timer);
-      window.removeEventListener("online", refresh);
-      window.removeEventListener("focus", refresh);
+      unsubscribe();
     };
   }, [loaded, refreshCloudCards]);
   const purgePacket = useCallback(
@@ -410,12 +356,25 @@ export default function BucketApp() {
     setPackets(next);
   }, []);
   const save = useCallback((packet: Packet) => saveMany([packet]), [saveMany]);
-  useEffect(()=>{
-    const refresh=()=>{if(!loaded||working.current||submitLock.current)return;void allPackets().then(rows=>{if(!working.current&&!submitLock.current){packetsRef.current=rows;setPackets(rows);}}).catch(()=>{});};
-    window.addEventListener('shixu-board-changed',refresh);
-    const off=window.desktop?.board?.onChanged(refresh);
-    return()=>{window.removeEventListener('shixu-board-changed',refresh);off?.();};
-  },[loaded]);
+  useEffect(() => {
+    const refresh = () => {
+      if (!loaded || working.current || submitLock.current) return;
+      void allPackets()
+        .then((rows) => {
+          if (!working.current && !submitLock.current) {
+            packetsRef.current = rows;
+            setPackets(rows);
+          }
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("shixu-board-changed", refresh);
+    const off = window.desktop?.board?.onChanged(refresh);
+    return () => {
+      window.removeEventListener("shixu-board-changed", refresh);
+      off?.();
+    };
+  }, [loaded]);
   const confirmChatProposals = useCallback(
     async (packetId: string, itemId: string) => {
       if (chatLocks.current.has(packetId))
@@ -428,18 +387,42 @@ export default function BucketApp() {
             throw Error("请先处理同步冲突，再确认跨卡片修改");
         }
         const current = await allPackets();
-        const owner = current.find(p => p.id === packetId);
+        const owner = current.find((p) => p.id === packetId);
         const meta = owner?.itemState?.[itemId];
         const creation = meta?.chatCreations;
         const proposal = creation || meta?.chatProposals;
         if (!proposal) throw Error("建议已失效，请刷新核对");
         if (window.desktop && (await window.desktop.cloud("status")).base) {
-          const targets = creation ? [{ packetId: creation.packetId, itemId: creation.itemId }] : meta!.chatProposals!.items;
+          const targets = creation
+            ? [{ packetId: creation.packetId, itemId: creation.itemId }]
+            : meta!.chatProposals!.items;
           const allTargets = [...targets, { packetId, itemId }];
-          await window.desktop.cloud("cardOperation", { kind: "apply-chat", ownerPacket: packetId, ownerItem: itemId, proposalId: proposal.id,
-            targets: [...new Map(allTargets.map(t => [t.packetId, { packetId: t.packetId, itemId: t.itemId, baseVersion: current.find(p => p.id === t.packetId)?.syncVersion }])).values()] });
-          const rows = await allPackets(); packetsRef.current = rows; setPackets(rows);
-        } else await saveMany(applyChatChanges(current, packetId, itemId, proposal.id));
+          await window.desktop.cloud("cardOperation", {
+            kind: "apply-chat",
+            ownerPacket: packetId,
+            ownerItem: itemId,
+            proposalId: proposal.id,
+            targets: [
+              ...new Map(
+                allTargets.map((t) => [
+                  t.packetId,
+                  {
+                    packetId: t.packetId,
+                    itemId: t.itemId,
+                    baseVersion: current.find((p) => p.id === t.packetId)
+                      ?.syncVersion,
+                  },
+                ]),
+              ).values(),
+            ],
+          });
+          const rows = await allPackets();
+          packetsRef.current = rows;
+          setPackets(rows);
+        } else
+          await saveMany(
+            applyChatChanges(current, packetId, itemId, proposal.id),
+          );
         notify("已确认保存卡片修改，原件与来源保留。");
       } finally {
         chatLocks.current.delete(packetId);
@@ -448,7 +431,7 @@ export default function BucketApp() {
     [saveMany, notify],
   );
   const reorderCards = useCallback(
-    async (ids: string[]) => {
+    async (ids: string[], groupId?: string) => {
       const ranks = new Map(ids.map((id, index) => [id, index]));
       const changes: Packet[] = [];
       for (const packet of packetsRef.current) {
@@ -462,10 +445,17 @@ export default function BucketApp() {
             order === undefined ||
             itemState[id]?.deletedAt ||
             itemState[id]?.purgedAt ||
-            itemState[id]?.order === order
+            (groupId
+              ? itemState[id]?.groupOrder?.[groupId]
+              : itemState[id]?.order) === order
           )
             continue;
-          itemState[id] = { ...itemState[id], order };
+          itemState[id] = groupId
+            ? {
+                ...itemState[id],
+                groupOrder: { ...itemState[id]?.groupOrder, [groupId]: order },
+              }
+            : { ...itemState[id], order };
           changed = true;
         }
         if (changed)
@@ -480,214 +470,222 @@ export default function BucketApp() {
     [saveMany],
   );
   const chatLocks = useRef(new Set<string>());
-  async function runCloudAI(
-    value: {
-      kind: string;
-      packetId: string;
-      itemId?: string;
-      instruction?: string;
-      scope?: "item" | "account" | "packet" | "group" | "selected";
-      groupId?: string;
-      targets?: { packetId: string; itemId: string }[];
-      readAttachments?: boolean;
-    },
-    wait = false,
-  ): Promise<Packet[]> {
-    let state;
-    try {
-      state = await window.desktop!.cloud("ai", value);
-    } catch (error) {
-      if ((error as Error).message.includes("资料用途")) setSettings(true);
-      throw error;
-    }
-    if (wait) {
-      const deadline = Date.now() + 245000;
-      for (;;) {
-        const status = await window.desktop!.cloud("sync");
-        if (status.base !== state.base)
-          throw Error("账号空间已切换，结果保留在原账号");
-        const job = status.jobs?.find((j) => j.id === state.job);
-        if (job?.state === "done") break;
-        if (
-          job &&
-          [
-            "error",
-            "conflict",
-            "interrupted",
-            "paused",
-            "cancelled",
-            "purged",
-            "partial",
-          ].includes(job.state)
-        )
-          throw Error(job.error || "AI 未覆盖资料，请核对后重试");
-        if (Date.now() > deadline)
-          throw Error("任务仍在服务端处理，请稍后核对状态；不会自动重复提交");
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-      }
-      await window.desktop!.cloud("sync");
-    }
-    const rows = await allPackets();
-    packetsRef.current = rows;
-    setPackets(rows);
-    if (!wait)
-      notify("任务已保存，结果就绪后会同步；请在世界的整理任务中查看状态");
-    return rows;
-  }
-  async function editWithAI(
-    packetId: string,
-    itemId: string,
-    instruction: string,
-    options?: {
-      scope: "item" | "account" | "packet" | "group" | "selected";
-      readAttachments: boolean;
-      groupId?: string;
-      targets?: { packetId: string; itemId: string }[];
-    },
-  ): Promise<ItemState> {
-    if (window.desktop) {
-      if (chatLocks.current.has(packetId))
-        throw Error("这张卡片正在处理，请稍后");
-      chatLocks.current.add(packetId);
-      try {
-        const result = await runCloudAI(
-          { kind: "chat", packetId, itemId, instruction, ...options },
-          true,
-        );
-        const packet = result.find((p) => p.id === packetId);
-        return packet?.itemState?.[itemId] || {};
-      } finally {
-        chatLocks.current.delete(packetId);
-      }
-    }
-    if (!apiKey) throw new Error("请先在连接与设置中填写 DeepSeek 密钥");
-    if (chatLocks.current.has(packetId))
-      throw new Error("这张卡片正在处理，请稍后");
-    const current = packetsRef.current.find((p) => p.id === packetId);
-    const index = current?.itemIds?.indexOf(itemId) ?? -1;
-    if (
-      !current?.result ||
-      index < 0 ||
-      current.deletedAt ||
-      current.itemState?.[itemId]?.deletedAt ||
-      current.status !== "ready"
-    )
-      throw new Error("卡片当前不可修改");
-    chatLocks.current.add(packetId);
-    try {
-      const meta = current.itemState?.[itemId] || {};
-      const fingerprint = (p: Packet) =>
-        JSON.stringify([
-          p.result?.items[index],
-          { ...p.itemState?.[itemId], chat: undefined },
-        ]);
-      const before = fingerprint(current);
-      const chat = [...(meta.chat || [])];
-      if (!(chat.at(-1)?.role === "user" && chat.at(-1)?.text === instruction))
-        chat.push({
-          id: crypto.randomUUID(),
-          role: "user",
-          text: instruction,
-          at: new Date().toISOString(),
-        });
-      await save({
-        ...current,
-        itemState: { ...current.itemState, [itemId]: { ...meta, chat } },
-      });
-      const response = await chatWithItem(
-        current.result.items[index],
-        { ...meta, chat },
-        instruction,
-        current.text +
-          "\n" +
-          current.sources.map((s) => s.name + "\n" + s.text).join("\n"),
-        {
-          apiKey,
-          model,
-          captureDate: localDate(),
-          itemCaptureDate: current.captureDate,
-          packetId,
-          signal: AbortSignal.timeout(90000),
-          onUsage: recordUsage,
-        },
-      );
-      const latest = packetsRef.current.find((p) => p.id === packetId);
-      if (
-        !latest?.result ||
-        latest.deletedAt ||
-        latest.status !== "ready" ||
-        fingerprint(latest) !== before
-      )
-        throw new Error("卡片刚刚有其他修改，本次回复未覆盖它；请重试");
-      const items = [...latest.result.items];
-      const nextItem = { ...items[index] };
-      const nextMeta: ItemState = { ...latest.itemState?.[itemId] };
-      const edits: NonNullable<ItemState["history"]> = [];
-      for (const [field, value] of Object.entries(response.patch)) {
-        const target = [
-          "title",
-          "summary",
-          "kind",
-          "due",
-          "facts",
-          "dueCleared",
-        ].includes(field)
-          ? nextItem
-          : nextMeta;
-        const record = target as unknown as Record<string, unknown>;
-        if (JSON.stringify(record[field]) !== JSON.stringify(value))
-          edits.push({
-            at: new Date().toISOString(),
-            field,
-            before: JSON.stringify(record[field]) || "",
-            after: JSON.stringify(value),
-            source: "卡片对话",
-          });
-        record[field] = value;
-      }
-      nextMeta.chat = [
-        ...chat,
-        {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          text: response.reply,
-          at: new Date().toISOString(),
-        },
-      ];
-      if (edits.length) {
-        nextMeta.corrected = true;
-        nextMeta.history = [...(nextMeta.history || []), ...edits];
-      }
-      const doneIds = new Set(latest.doneIds);
-      if (response.patch.status) {
-        if (response.patch.status === "done") {
-          doneIds.add(index);
-          nextMeta.completedAt = new Date().toISOString();
-        } else {
-          doneIds.delete(index);
-          nextMeta.completedAt = undefined;
-        }
-      }
-      items[index] = nextItem;
-      await save({
-        ...latest,
-        result: { ...latest.result, items },
-        itemState: { ...latest.itemState, [itemId]: nextMeta },
-        doneIds: [...doneIds],
-        updatedAt: new Date().toISOString(),
-      });
-      return {
-        ...nextMeta,
-        status: doneIds.has(index) ? "done" : nextMeta.status,
-      };
-    } finally {
-      chatLocks.current.delete(packetId);
-    }
-  }
   const recordUsage = useCallback(async (record: UsageRecord) => {
     await putUsage(record);
     setUsage((rows) => [...rows.filter((r) => r.id !== record.id), record]);
   }, []);
+  const runCloudAI = useCallback(
+    async (
+      value: {
+        kind: string;
+        packetId: string;
+        itemId?: string;
+        instruction?: string;
+        scope?: "item" | "account" | "packet" | "group" | "selected";
+        groupId?: string;
+        targets?: { packetId: string; itemId: string }[];
+        readAttachments?: boolean;
+      },
+      wait = false,
+    ): Promise<Packet[]> => {
+      let state;
+      try {
+        state = await window.desktop!.cloud("ai", value);
+      } catch (error) {
+        if ((error as Error).message.includes("资料用途")) setSettings(true);
+        throw error;
+      }
+      if (wait) {
+        const deadline = Date.now() + 245000;
+        for (;;) {
+          const status = await window.desktop!.cloud("sync");
+          if (status.base !== state.base)
+            throw Error("账号空间已切换，结果保留在原账号");
+          const job = status.jobs?.find((j) => j.id === state.job);
+          if (job?.state === "done") break;
+          if (
+            job &&
+            [
+              "error",
+              "conflict",
+              "interrupted",
+              "paused",
+              "cancelled",
+              "purged",
+              "partial",
+            ].includes(job.state)
+          )
+            throw Error(job.error || "AI 未覆盖资料，请核对后重试");
+          if (Date.now() > deadline)
+            throw Error("任务仍在服务端处理，请稍后核对状态；不会自动重复提交");
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+        await window.desktop!.cloud("sync");
+      }
+      const rows = await allPackets();
+      packetsRef.current = rows;
+      setPackets(rows);
+      if (!wait)
+        notify("任务已保存，结果就绪后会同步；请在世界的整理任务中查看状态");
+      return rows;
+    },
+    [notify],
+  );
+  const editWithAI = useCallback(
+    async (
+      packetId: string,
+      itemId: string,
+      instruction: string,
+      options?: {
+        scope: "item" | "account" | "packet" | "group" | "selected";
+        readAttachments: boolean;
+        groupId?: string;
+        targets?: { packetId: string; itemId: string }[];
+      },
+    ): Promise<ItemState> => {
+      if (window.desktop) {
+        if (chatLocks.current.has(packetId))
+          throw Error("这张卡片正在处理，请稍后");
+        chatLocks.current.add(packetId);
+        try {
+          const result = await runCloudAI(
+            { kind: "chat", packetId, itemId, instruction, ...options },
+            true,
+          );
+          const packet = result.find((p) => p.id === packetId);
+          return packet?.itemState?.[itemId] || {};
+        } finally {
+          chatLocks.current.delete(packetId);
+        }
+      }
+      if (!apiKey) throw new Error("请先在连接与设置中填写 DeepSeek 密钥");
+      if (chatLocks.current.has(packetId))
+        throw new Error("这张卡片正在处理，请稍后");
+      const current = packetsRef.current.find((p) => p.id === packetId);
+      const index = current?.itemIds?.indexOf(itemId) ?? -1;
+      if (
+        !current?.result ||
+        index < 0 ||
+        current.deletedAt ||
+        current.itemState?.[itemId]?.deletedAt ||
+        current.status !== "ready"
+      )
+        throw new Error("卡片当前不可修改");
+      chatLocks.current.add(packetId);
+      try {
+        const meta = current.itemState?.[itemId] || {};
+        const fingerprint = (p: Packet) =>
+          JSON.stringify([
+            p.result?.items[index],
+            { ...p.itemState?.[itemId], chat: undefined },
+          ]);
+        const before = fingerprint(current);
+        const chat = [...(meta.chat || [])];
+        if (!(
+          chat.at(-1)?.role === "user" && chat.at(-1)?.text === instruction
+        ))
+          chat.push({
+            id: crypto.randomUUID(),
+            role: "user",
+            text: instruction,
+            at: new Date().toISOString(),
+          });
+        await save({
+          ...current,
+          itemState: { ...current.itemState, [itemId]: { ...meta, chat } },
+        });
+        const response = await chatWithItem(
+          current.result.items[index],
+          { ...meta, chat },
+          instruction,
+          current.text +
+            "\n" +
+            current.sources.map((s) => s.name + "\n" + s.text).join("\n"),
+          {
+            apiKey,
+            model,
+            captureDate: localDate(),
+            itemCaptureDate: current.captureDate,
+            packetId,
+            signal: AbortSignal.timeout(90000),
+            onUsage: recordUsage,
+          },
+        );
+        const latest = packetsRef.current.find((p) => p.id === packetId);
+        if (
+          !latest?.result ||
+          latest.deletedAt ||
+          latest.status !== "ready" ||
+          fingerprint(latest) !== before
+        )
+          throw new Error("卡片刚刚有其他修改，本次回复未覆盖它；请重试");
+        const items = [...latest.result.items];
+        const nextItem = { ...items[index] };
+        const nextMeta: ItemState = { ...latest.itemState?.[itemId] };
+        const edits: NonNullable<ItemState["history"]> = [];
+        for (const [field, value] of Object.entries(response.patch)) {
+          const target = [
+            "title",
+            "summary",
+            "kind",
+            "due",
+            "facts",
+            "dueCleared",
+          ].includes(field)
+            ? nextItem
+            : nextMeta;
+          const record = target as unknown as Record<string, unknown>;
+          if (JSON.stringify(record[field]) !== JSON.stringify(value))
+            edits.push({
+              at: new Date().toISOString(),
+              field,
+              before: JSON.stringify(record[field]) || "",
+              after: JSON.stringify(value),
+              source: "卡片对话",
+            });
+          record[field] = value;
+        }
+        nextMeta.chat = [
+          ...chat,
+          {
+            id: crypto.randomUUID(),
+            role: "assistant",
+            text: response.reply,
+            at: new Date().toISOString(),
+          },
+        ];
+        if (edits.length) {
+          nextMeta.corrected = true;
+          nextMeta.history = [...(nextMeta.history || []), ...edits];
+        }
+        const doneIds = new Set(latest.doneIds);
+        if (response.patch.status) {
+          if (response.patch.status === "done") {
+            doneIds.add(index);
+            nextMeta.completedAt = new Date().toISOString();
+          } else {
+            doneIds.delete(index);
+            nextMeta.completedAt = undefined;
+          }
+        }
+        items[index] = nextItem;
+        await save({
+          ...latest,
+          result: { ...latest.result, items },
+          itemState: { ...latest.itemState, [itemId]: nextMeta },
+          doneIds: [...doneIds],
+          updatedAt: new Date().toISOString(),
+        });
+        return {
+          ...nextMeta,
+          status: doneIds.has(index) ? "done" : nextMeta.status,
+        };
+      } finally {
+        chatLocks.current.delete(packetId);
+      }
+    },
+    [runCloudAI, apiKey, model, recordUsage, save],
+  );
   useEffect(() => {
     let active = true;
     (async () => {
@@ -706,11 +704,7 @@ export default function BucketApp() {
         stored = samples;
       }
       for (const p of stored)
-        if (
-          p.status === "processing" &&
-          !p.remote &&
-          p.syncAutoOrganize !== false
-        ) {
+        if (p.status === "processing" && p.syncAutoOrganize !== false) {
           p.status = p.result ? "ready" : "error";
           p.retryUnread = false;
           p.error =
@@ -769,8 +763,7 @@ export default function BucketApp() {
       packetsRef.current = stored;
       setPackets(stored);
       setUsage(calls);
-      setText(draft.text);
-      setAttachments(draft.attachments);
+      composer.current?.restore(draft);
       setLoaded(true);
     })().catch((error) => {
       if (active) setLoadError(message(error));
@@ -781,77 +774,6 @@ export default function BucketApp() {
     };
   }, [notify, loadAttempt]);
   useEffect(() => {
-    if (!loaded) return;
-    if (ADMIN_TEST) {
-      let active = true;
-      setDraftStatus("正在保存草稿，请稍候…");
-      void writeDraft({ text, attachments })
-        .then(() => {
-          if (active) setDraftStatus("草稿已保存在此设备");
-        })
-        .catch((error) => {
-          if (active) setDraftStatus("草稿保存失败，请复制文字留存");
-          notify(message(error));
-        });
-      return () => {
-        active = false;
-      };
-    }
-    const timeout = setTimeout(() => {
-      void writeDraft({ text, attachments }).catch((error) =>
-        notify(message(error)),
-      );
-    }, 400);
-    return () => clearTimeout(timeout);
-  }, [text, attachments, loaded, notify]);
-  useEffect(() => {
-    if (!loaded || !window.desktop) return;
-    const refresh = async () => {
-      if (working.current || submitLock.current) return;
-      try {
-        if (!(await window.desktop!.cloud("status")).base)
-          await window.desktop!.store("cleanup");
-        const stored = await allPackets();
-        if (working.current || submitLock.current) return;
-        packetsRef.current = stored;
-        setPackets(stored);
-      } catch (e) {
-        notify(message(e));
-      }
-    };
-    const timer = setInterval(() => void refresh(), 60 * 60 * 1000);
-    window.addEventListener("focus", refresh);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-    };
-  }, [loaded, notify]);
-  useEffect(() => {
-    window.flushDesktopDraft = () => writeDraft({ text, attachments });
-    return () => {
-      delete window.flushDesktopDraft;
-    };
-  }, [text, attachments]);
-  useEffect(() => {
-    if (DEMO || window.desktop || ADMIN_TEST) return;
-    let active = true;
-    const detect = async () => {
-      const result = await detectService();
-      if (!active) return;
-      if (result) {
-        setHealth(result);
-        setModel(result.model || DEFAULT_MODEL);
-        if (!result.authenticated) setSettings(true);
-      }
-    };
-    void detect();
-    window.addEventListener("online", detect);
-    return () => {
-      active = false;
-      window.removeEventListener("online", detect);
-    };
-  }, []);
-  useEffect(() => {
     const update = () => setOnline(navigator.onLine);
     window.addEventListener("online", update);
     window.addEventListener("offline", update);
@@ -861,86 +783,13 @@ export default function BucketApp() {
     };
   }, []);
 
-  const sync = useCallback(async () => {
-    if (syncing.current || !health?.authenticated || !navigator.onLine) return;
-    syncing.current = true;
-    try {
-      for (const p of packetsRef.current.filter(
-        (p) => p.remoteDirty && p.remote,
-      )) {
-        const result = await serviceRequest("packets/" + p.id + "/done", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ doneIds: p.doneIds }),
-        });
-        await save({
-          ...result.packet,
-          attachments: p.attachments,
-          remote: true,
-          remoteDirty: false,
-        });
-      }
-      const data = await serviceRequest("packets");
-      if (!Array.isArray(data.packets)) throw new Error("同步内容无效");
-      if (Array.isArray(data.usage)) setUsage(data.usage);
-      for (const raw of data.packets) {
-        if (
-          !raw ||
-          typeof raw.id !== "string" ||
-          typeof raw.updatedAt !== "string"
-        )
-          continue;
-        const current = packetsRef.current.find((p) => p.id === raw.id);
-        if (current?.remoteDirty) continue;
-        if (current && current.updatedAt > raw.updatedAt) continue;
-        const p = raw as Packet;
-        if (p.result) validateResult(p.result, p.sources, p.captureDate);
-        await save({
-          ...p,
-          remote: true,
-          attachments: p.attachments.map((a) => ({
-            ...a,
-            blob: current?.attachments.find((old) => old.id === a.id)?.blob,
-          })),
-        });
-      }
-    } catch (error) {
-      if ((error as Error).message?.includes("访问口令")) {
-        setHealth((h) => (h ? { ...h, authenticated: false } : h));
-      } else if (
-        packetsRef.current.some((p) => p.remote && p.status === "processing")
-      )
-        setProgress("个人服务正在处理，稍后会继续同步");
-    } finally {
-      syncing.current = false;
-    }
-  }, [health?.authenticated, save]);
   useEffect(() => {
-    if (!health?.authenticated) return;
-    void sync();
-    const timer = setInterval(() => void sync(), 4000);
-    window.addEventListener("focus", sync);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", sync);
-    };
-  }, [health?.authenticated, sync]);
-
-  useEffect(() => {
-    if (
-      !loaded ||
-      working.current ||
-      !online ||
-      !!window.desktop ||
-      (!apiKey && !health?.authenticated)
-    )
+    if (!loaded || working.current || !online || !!window.desktop || !apiKey)
       return;
-    if (health && !health.modelReady) return;
     const packet = packets
       .filter(
         (p) =>
           !p.deletedAt &&
-          !p.remote &&
           p.syncAutoOrganize !== false &&
           (p.status === "pending" ||
             (p.status === "ready" && p.association?.state === "pending")),
@@ -1082,78 +931,64 @@ export default function BucketApp() {
         if (packetsRef.current.find((p) => p.id === current.id)?.deletedAt)
           return;
         await persistReading(sources, coverage);
-        if (health) {
-          const remote = await uploadPacket(current);
-          if (packetsRef.current.find((p) => p.id === current.id)?.deletedAt) {
-            await serviceRequest("packets/" + current.id, { method: "DELETE" });
-            return;
-          }
-          await save({
-            ...remote,
-            attachments: current.attachments,
-            remote: true,
-          });
-          void sync();
-        } else {
-          const result = await organizePacket(
-            current.retryUnread
-              ? [...sources.filter((s) => s.id === "input"), ...newlyRead]
-              : sources,
-            {
-              apiKey,
-              model,
-              captureDate: current.captureDate,
-              signal: AbortSignal.timeout(240000),
-              onProgress: setProgress,
-              packetId: current.id,
-              onUsage: recordUsage,
-            },
-          );
-          if (packetsRef.current.find((p) => p.id === current.id)?.deletedAt)
-            return;
-          const latest =
-            packetsRef.current.find((p) => p.id === current.id) || current;
-          const prior = current.retryUnread ? latest.result : null;
-          const ready: Packet = {
-            ...current,
-            itemState: latest.itemState,
-            status: "ready",
-            result: prior
-              ? {
-                  summary: prior.summary + "；补充材料已读取，请确认补充结果。",
-                  items: prior.items,
-                  warnings: [...prior.warnings, ...result.warnings],
-                }
-              : result,
-            proposedItems: prior
-              ? [
-                  ...(latest.proposedItems || []),
-                  ...result.items.filter((item) =>
-                    item.sourceIds.some((id) =>
-                      newlyRead.some((s) => s.id === id),
-                    ),
+        const result = await organizePacket(
+          current.retryUnread
+            ? [...sources.filter((s) => s.id === "input"), ...newlyRead]
+            : sources,
+          {
+            apiKey,
+            model,
+            captureDate: current.captureDate,
+            signal: AbortSignal.timeout(240000),
+            onProgress: setProgress,
+            packetId: current.id,
+            onUsage: recordUsage,
+          },
+        );
+        if (packetsRef.current.find((p) => p.id === current.id)?.deletedAt)
+          return;
+        const latest =
+          packetsRef.current.find((p) => p.id === current.id) || current;
+        const prior = current.retryUnread ? latest.result : null;
+        const ready: Packet = {
+          ...current,
+          itemState: latest.itemState,
+          status: "ready",
+          result: prior
+            ? {
+                summary: prior.summary + "；补充材料已读取，请确认补充结果。",
+                items: prior.items,
+                warnings: [...prior.warnings, ...result.warnings],
+              }
+            : result,
+          proposedItems: prior
+            ? [
+                ...(latest.proposedItems || []),
+                ...result.items.filter((item) =>
+                  item.sourceIds.some((id) =>
+                    newlyRead.some((s) => s.id === id),
                   ),
-                ]
-              : undefined,
-            receipt: prior
-              ? latest.receipt
-              : { created: result.items.length, updated: 0, merged: 0 },
-            itemIds: [
-              ...(prior
-                ? latest.itemIds ||
-                  prior.items.map((_, i) => `${current.id}:${i}`)
-                : []),
-              ...(prior ? [] : result.items.map(() => crypto.randomUUID())),
-            ],
-            organizedSourceIds: sources.map((s) => s.id),
-            retryUnread: false,
-            error: "",
-            association: { state: "pending", links: [], warnings: [] },
-            updatedAt: new Date().toISOString(),
-          };
-          await save(ready);
-          await relate(ready);
-        }
+                ),
+              ]
+            : undefined,
+          receipt: prior
+            ? latest.receipt
+            : { created: result.items.length, updated: 0, merged: 0 },
+          itemIds: [
+            ...(prior
+              ? latest.itemIds ||
+                prior.items.map((_, i) => `${current.id}:${i}`)
+              : []),
+            ...(prior ? [] : result.items.map(() => crypto.randomUUID())),
+          ],
+          organizedSourceIds: sources.map((s) => s.id),
+          retryUnread: false,
+          error: "",
+          association: { state: "pending", links: [], warnings: [] },
+          updatedAt: new Date().toISOString(),
+        };
+        await save(ready);
+        await relate(ready);
       } catch (error) {
         const latest = packetsRef.current.find((p) => p.id === current.id);
         if (latest?.deletedAt) return;
@@ -1187,31 +1022,13 @@ export default function BucketApp() {
         setProgress("");
         setPackets([...packetsRef.current]);
       });
-  }, [
-    packets,
-    apiKey,
-    model,
-    loaded,
-    online,
-    health,
-    save,
-    sync,
-    notify,
-    recordUsage,
-  ]);
+  }, [packets, apiKey, model, loaded, online, save, notify, recordUsage]);
 
-  async function addFiles(files: FileList | File[] | null) {
-    if (!loaded) {
-      notify("正在恢复本机资料，请稍后再投递");
-      return;
-    }
-    if (!files) return;
-    const next = collectAttachments(attachments, files, cloudActive, notify);
-    setAttachments(next);
-    if (input.current) input.current.value = "";
-    textarea.current?.focus();
-  }
-  async function submit() {
+  async function submit(
+    text: string,
+    attachments: Attachment[],
+    clear: () => Promise<void>,
+  ) {
     if (submitLock.current || (!text.trim() && !attachments.length)) return;
     if (
       packetsRef.current.some(
@@ -1235,9 +1052,7 @@ export default function BucketApp() {
       await save(packet);
       setFeedSignal((n) => n + 1);
       setCurrentCaptureId(packet.id);
-      setText("");
-      setAttachments([]);
-      await writeDraft({ text: "", attachments: [] });
+      await clear();
       if (window.desktop) {
         const state = await window.desktop.cloud("status");
         if (state.base)
@@ -1246,7 +1061,7 @@ export default function BucketApp() {
             true,
           ).catch((e) => notify(message(e)));
         else notify("已保存在本机；激活后可在独立云空间使用 AI");
-      } else if (!apiKey && !health?.modelReady) setSettings(true);
+      } else if (!apiKey) setSettings(true);
     } catch (error) {
       notify(message(error));
     } finally {
@@ -1254,41 +1069,32 @@ export default function BucketApp() {
       submitLock.current = false;
     }
   }
-  async function retry(p: Packet) {
-    if (window.desktop) {
-      try {
-        await runCloudAI({ kind: "organize", packetId: p.id }, true);
-      } catch (e) {
-        notify(message(e));
+  const retry = useCallback(
+    async (p: Packet) => {
+      if (window.desktop) {
+        try {
+          await runCloudAI({ kind: "organize", packetId: p.id }, true);
+        } catch (e) {
+          notify(message(e));
+        }
+        return;
       }
-      return;
-    }
-    // Explicit retry opts this device into processing an incoming cloud capture.
-    p = { ...p, syncAutoOrganize: true };
-    try {
-      if (p.remote) {
-        const result = await serviceRequest("packets/" + p.id + "/retry", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: "{}",
-        });
-        await save({
-          ...result.packet,
-          attachments: p.attachments,
-          remote: true,
-        });
-      } else
+      // Explicit retry opts this device into processing an incoming cloud capture.
+      p = { ...p, syncAutoOrganize: true };
+      try {
         await save({
           ...p,
           status: "pending",
           error: "",
           updatedAt: new Date().toISOString(),
         });
-      if (!apiKey && !health?.modelReady) setSettings(true);
-    } catch (error) {
-      notify(message(error));
-    }
-  }
+        if (!apiKey) setSettings(true);
+      } catch (error) {
+        notify(message(error));
+      }
+    },
+    [apiKey, save, notify, runCloudAI],
+  );
   async function resolveProposal(
     packet: Packet,
     index: number,
@@ -1402,22 +1208,14 @@ export default function BucketApp() {
     )
       return;
     try {
-      if (p.remote) {
-        const response = await serviceRequest("packets/" + p.id, {
-          method: "DELETE",
-        });
-        await save(response.packet);
-        void sync();
-      } else {
-        const at = new Date().toISOString();
-        await saveMany([
-          {
-            ...p,
-            deletedAt: at,
-            updatedAt: at,
-          },
-        ]);
-      }
+      const at = new Date().toISOString();
+      await saveMany([
+        {
+          ...p,
+          deletedAt: at,
+          updatedAt: at,
+        },
+      ]);
     } catch (error) {
       notify(message(error));
     }
@@ -1435,16 +1233,14 @@ export default function BucketApp() {
         );
         return;
       }
-      if (health) void detectService().then(setHealth);
-      else
-        localStorage.setItem(
-          CONFIG_KEY,
-          JSON.stringify({
-            model: selected,
-            rememberKey: persist,
-            ...(persist ? { key } : {}),
-          }),
-        );
+      localStorage.setItem(
+        CONFIG_KEY,
+        JSON.stringify({
+          model: selected,
+          rememberKey: persist,
+          ...(persist ? { key } : {}),
+        }),
+      );
     } catch (error) {
       if (window.desktop) {
         setRemember(false);
@@ -1455,29 +1251,23 @@ export default function BucketApp() {
       notify("连接已生效，但浏览器不允许记住配置");
     }
   }
-  function useSample() {
-    setText(SAMPLE_TEXT);
-    const blob = new Blob([SAMPLE_FILE], { type: "text/plain" });
-    setAttachments([
-      {
-        id: crypto.randomUUID(),
-        name: "课程要求.txt",
-        size: blob.size,
-        type: "text/plain",
-        blob,
-      },
-    ]);
-    textarea.current?.focus();
-  }
-  const visible = packets.filter((p) => !p.deletedAt && !p.worldLayout),
-    waiting = visible.filter(
+  const { visible, waiting, currentCapture } = useMemo(() => {
+    const visible = packets.filter((p) => !p.deletedAt && !p.worldLayout);
+    const waiting = visible.filter(
       (p) => p.status === "pending" || p.status === "processing",
     ).length;
-  const currentCapture =
-    visible.find((p) => p.id === currentCaptureId) ||
-    visible.find(
-      (p) => !p.result && ["error", "processing", "pending"].includes(p.status),
-    );
+    const currentCapture =
+      visible.find((p) => p.id === currentCaptureId) ||
+      visible.find(
+        (p) =>
+          !p.result && ["error", "processing", "pending"].includes(p.status),
+      );
+    return { visible, waiting, currentCapture };
+  }, [packets, currentCaptureId]);
+  const currentPackets = useMemo(
+    () => (currentCapture ? [currentCapture] : []),
+    [currentCapture],
+  );
   useEffect(() => {
     if (currentCapture?.id && !currentCaptureId)
       setCurrentCaptureId(currentCapture.id);
@@ -1840,8 +1630,7 @@ export default function BucketApp() {
                   </button>
                 </p>
               )}
-              <details>
-                <summary>原文、遗漏与操作</summary>
+              <ReceiptDetails>
                 <DeliverySources packet={p} save={save} notify={notify} />
                 <p>
                   已提取来源 {p.sources.filter((s) => s.id !== "input").length}{" "}
@@ -1854,7 +1643,7 @@ export default function BucketApp() {
                   <button onClick={() => void retry(p)}>重试整理</button>
                 )}
                 <button onClick={() => void erase(p)}>删除整次投递</button>
-              </details>
+              </ReceiptDetails>
             </article>
           ))}
         {visible.length > receiptLimit && (
@@ -1872,7 +1661,6 @@ export default function BucketApp() {
       receiptLimit,
       save,
       notify,
-      health,
       apiKey,
       model,
     ],
@@ -1881,8 +1669,9 @@ export default function BucketApp() {
   return (
     <div
       className="bucket-app"
+      data-browser={!window.desktop || undefined}
       onDragOver={(e) => {
-        if (skinMarket) return;
+        if (skinMarket || submitting) return;
         if (e.dataTransfer.types.length) {
           e.preventDefault();
           setDrag(true);
@@ -1891,24 +1680,11 @@ export default function BucketApp() {
       onDrop={(e) => {
         e.preventDefault();
         if (skinMarket) return;
-        setDrag(false);
-        if (!loaded) {
-          notify("正在恢复本机资料，请稍后再投递");
-          return;
-        }
-        void addFiles(e.dataTransfer.files);
-        const dropped =
-          e.dataTransfer.getData("text/plain") ||
-          e.dataTransfer.getData("text/uri-list");
-        if (dropped) setText((t) => t + (t ? "\n" : "") + dropped);
-        if (!e.dataTransfer.files.length && !dropped)
-          notify(
-            "来源应用没有提供可读取内容；请粘贴文字/截图，或保存文件后拖入",
-          );
+        composer.current?.drop(e.dataTransfer);
       }}
     >
       <header className="bucket-header">
-        <a href={EDITION_HOME} className="bucket-brand">
+        <a href={import.meta.env.BASE_URL} className="bucket-brand">
           <span>拾</span>
           拾序<small>SHIXU</small>
         </a>
@@ -1926,11 +1702,7 @@ export default function BucketApp() {
           aria-expanded={settings}
           onClick={() => setSettings((open) => !open)}
         >
-          <i
-            className={
-              apiKey || health?.modelReady || cloudReady ? "status-live" : ""
-            }
-          />
+          <i className={apiKey || cloudReady ? "status-live" : ""} />
           <span>
             {new Date()
               .toLocaleDateString("en-US", { month: "2-digit", day: "2-digit" })
@@ -1938,7 +1710,7 @@ export default function BucketApp() {
             {new Date()
               .toLocaleDateString("en-US", { weekday: "short" })
               .toUpperCase()}{" "}
-            · {apiKey || health?.modelReady || cloudReady ? "AI ON" : "AI OFF"}
+            · {apiKey || cloudReady ? "AI ON" : "AI OFF"}
           </span>
           {cloudActive && (
             <small
@@ -1956,7 +1728,17 @@ export default function BucketApp() {
           )}
         </button>
         <nav className="workspace-nav" aria-label="主工作区">
-          <button aria-label="看板" aria-pressed={workspace==='board'} onClick={()=>{setBoardOpened(true);goWorkspace('board');}}><span>看板</span><span className="nav-count">▦</span></button>
+          <button
+            aria-label="看板"
+            aria-pressed={workspace === "board"}
+            onClick={() => {
+              setBoardOpened(true);
+              goWorkspace("board");
+            }}
+          >
+            <span>看板</span>
+            <span className="nav-count">▦</span>
+          </button>
           <button
             aria-label="投递桶"
             aria-pressed={workspace === "capture"}
@@ -1986,7 +1768,11 @@ export default function BucketApp() {
         </nav>
       </header>
       <main className="bucket-main">
-        {loaded&&boardOpened?<div hidden={workspace!=='board'}><BoardApp onSource={openBoardSource}/></div>:null}
+        {loaded && boardOpened ? (
+          <div hidden={workspace !== "board"}>
+            <BoardApp onSource={openBoardSource} />
+          </div>
+        ) : null}
         <div hidden={workspace !== "ddl"}>
           <DDL
             skin={activeSkin}
@@ -2001,8 +1787,8 @@ export default function BucketApp() {
           <Results
             skin={activeSkin}
             reorder={reorderCards}
-            onRecords={() => setRecordsOpen(true)}
-            onTasks={window.desktop ? () => setTasksOpen(true) : undefined}
+            onRecords={openRecords}
+            onTasks={window.desktop ? openTasks : undefined}
             onRefresh={window.desktop && loaded ? refreshWorld : undefined}
             refreshing={refreshingCards}
             saveMany={saveMany}
@@ -2105,151 +1891,34 @@ export default function BucketApp() {
               它已经吃掉了 <b>{visible.length}</b> 件
             </p>
           </section>
-          <section
-            className={`bucket-composer ${drag ? "is-dragging" : ""}`}
-            onDragLeave={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node))
-                setDrag(false);
-            }}
-          >
-            {dropVisible && (
-              <div
-                className={"bucket-drop-hint" + (!drag ? " is-leaving" : "")}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setDrag(false);
-                  if (!loaded) {
-                    notify("正在恢复本机资料，请稍后再投递");
-                    return;
-                  }
-                  void addFiles(e.dataTransfer.files);
-                  const dropped =
-                    e.dataTransfer.getData("text/plain") ||
-                    e.dataTransfer.getData("text/uri-list");
-                  if (dropped) setText((t) => t + (t ? "\n" : "") + dropped);
-                  if (!e.dataTransfer.files.length && !dropped)
-                    notify("未接收到可读取内容，请粘贴或保存后拖入");
-                }}
-              >
-                <ArrowDown size={25} />
-                <span>松手，放进桶里。</span>
-              </div>
-            )}
-            {loadError && (
-              <div className="startup-error" role="alert">
-                <p>本机资料暂未读入，原有内容保留。{loadError}</p>
-                <button
-                  type="button"
-                  onClick={() => setLoadAttempt((value) => value + 1)}
-                >
-                  重新读取本机资料
-                </button>
-              </div>
-            )}
-            <textarea
-              ref={textarea}
-              autoFocus={
-                matchMedia("(hover: hover) and (pointer: fine)").matches
-              }
-              aria-label="往桶里放入内容"
-              placeholder={"一句话、一个文件、一个念头…"}
-              value={text}
-              maxLength={60000}
-              disabled={!loaded}
-              onChange={(e) => setText(e.target.value)}
-              onPaste={(e) => {
-                if (e.clipboardData.files.length) {
-                  e.preventDefault();
-                  void addFiles(e.clipboardData.files);
-                  const pasted = e.clipboardData.getData("text/plain");
-                  if (pasted) setText((t) => t + (t ? "\n" : "") + pasted);
-                }
-              }}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                  e.preventDefault();
-                  void submit();
-                }
-              }}
-            />
-            {!!attachments.length && (
-              <div className="bucket-attachments">
-                {attachments.map((a) => (
-                  <span className="attachment-chip" key={a.id}>
-                    <AttachmentPreview attachment={a} />
-                    <Paperclip size={12} />
-                    <span>{a.name}</span>
-                    <button
-                      aria-label={`移除 ${a.name}`}
-                      onClick={() =>
-                        setAttachments(
-                          attachments.filter((item) => item.id !== a.id),
-                        )
-                      }
-                    >
-                      <X size={12} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-            <div className="bucket-composer-bottom">
-              <button
-                className="bucket-attach"
-                onClick={() => input.current?.click()}
-                disabled={!loaded}
-                aria-label="添加文件"
-              >
-                <Paperclip size={18} />
-                <span>放个文件</span>
-              </button>
-              <input
-                type="file"
-                multiple
-                hidden
-                ref={input}
-                onChange={(e) => void addFiles(e.target.files)}
-              />
-              <button
-                className="bucket-primary bucket-send"
-                aria-label="丢进去"
-                disabled={
-                  !loaded || submitting || (!text.trim() && !attachments.length)
-                }
-                onClick={() => void submit()}
-              >
-                {submitting ? (
-                  <LoaderCircle size={17} className="bucket-spin" />
-                ) : (
-                  <ArrowDown size={17} />
-                )}
-                喂！
-              </button>
-            </div>
-          </section>
+          <CaptureComposer
+            ref={composer}
+            loaded={loaded}
+            loadError={loadError}
+            onReload={() => setLoadAttempt((value) => value + 1)}
+            drag={drag}
+            setDrag={setDrag}
+            cloudActive={cloudActive}
+            submitting={submitting}
+            onSubmit={submit}
+            notify={notify}
+          />
           <div className="bucket-under-composer">
             <span
-              className={`model-status ${apiKey || health?.modelReady || cloudReady ? "is-connected" : ""}`}
+              className={`model-status ${apiKey || cloudReady ? "is-connected" : ""}`}
             >
               <i />
               {!online
                 ? "离线 · 先接住，联网再整理"
-                : health
-                  ? health.authenticated
-                    ? health.modelReady
-                      ? "个人服务已连接"
-                      : "个人服务待连接 DeepSeek"
-                    : "个人服务待解锁"
-                  : apiKey
-                    ? "DeepSeek 已连接"
-                    : window.desktop
-                      ? cloudActive
-                        ? cloudReady
-                          ? "服务端 AI 已启用"
-                          : "已激活 · AI 暂不可用"
-                        : "本机记录 · 激活后使用服务端 AI"
-                      : "连接 DeepSeek 后，自动整理"}
+                : apiKey
+                  ? "DeepSeek 已连接"
+                  : window.desktop
+                    ? cloudActive
+                      ? cloudReady
+                        ? "服务端 AI 已启用"
+                        : "已激活 · AI 暂不可用"
+                      : "本机记录 · 激活后使用服务端 AI"
+                    : "连接 DeepSeek 后，自动整理"}
               {waiting > 0 && online ? ` · ${waiting} 包等待处理` : ""}
             </span>
             <button
@@ -2287,7 +1956,7 @@ export default function BucketApp() {
                         "正在整理这次的材料…"
                       : !online
                         ? "已收好，联网后继续整理"
-                        : !apiKey && !health?.modelReady && !cloudReady
+                        : !apiKey && !cloudReady
                           ? "已收好，连接后开始整理"
                           : "已收好，等它消化一下…"}
                   </span>
@@ -2336,10 +2005,10 @@ export default function BucketApp() {
                   <Results
                     skin={activeSkin}
                     compact
-                    packets={[currentCapture]}
+                    packets={currentPackets}
                     save={save}
                     reorder={reorderCards}
-                    onRecords={() => setRecordsOpen(true)}
+                    onRecords={openRecords}
                     onChat={editWithAI}
                     saveMany={saveMany}
                     focusPacket=""
@@ -2359,13 +2028,11 @@ export default function BucketApp() {
                     compact
                     reorder={reorderCards}
                     saveMany={saveMany}
-                    onRecords={() => setRecordsOpen(true)}
-                    onTasks={
-                      window.desktop ? () => setTasksOpen(true) : undefined
-                    }
+                    onRecords={openRecords}
+                    onTasks={window.desktop ? openTasks : undefined}
                     onChat={editWithAI}
                     onApplyProposals={confirmChatProposals}
-                    packets={[currentCapture]}
+                    packets={currentPackets}
                     save={save}
                     focusPacket=""
                     onFocusConsumed={clearFocus}
@@ -2388,7 +2055,10 @@ export default function BucketApp() {
                 <br />
                 先把脑袋里的零零碎碎放下来。
               </p>
-              <button onClick={useSample}>
+              <button
+                disabled={!loaded || submitting}
+                onClick={() => composer.current?.fillSample()}
+              >
                 拿一份通知和附件试试
                 <ArrowUpRight size={13} />
               </button>
@@ -2400,11 +2070,6 @@ export default function BucketApp() {
             </div>
           )}
 
-          {ADMIN_TEST && (
-            <p className="admin-draft-status" role="status">
-              {draftStatus}
-            </p>
-          )}
           {!window.desktop && <InstallGuide />}
         </div>
         <footer className="bucket-footer">
@@ -2436,7 +2101,6 @@ export default function BucketApp() {
           apiKey={apiKey}
           model={model}
           remember={remember}
-          health={health}
           packets={packets}
           usage={usage}
           onConnected={connected}
@@ -2462,20 +2126,14 @@ export default function BucketApp() {
     </div>
   );
 }
-function AttachmentPreview({ attachment }: { attachment: Attachment }) {
-  const [url, setUrl] = useState("");
-  useEffect(() => {
-    if (!attachment.blob || !/\.(png|jpe?g|gif|webp)$/i.test(attachment.name))
-      return;
-    const next = URL.createObjectURL(attachment.blob);
-    setUrl(next);
-    return () => URL.revokeObjectURL(next);
-  }, [attachment]);
-  return url ? (
-    <img
-      src={url}
-      alt={`已接收 ${attachment.name}`}
-      style={{ width: 48, height: 48, objectFit: "cover", borderRadius: 8 }}
-    />
-  ) : null;
+
+// Closed receipts should not request their first attachment from the desktop.
+function ReceiptDetails({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>原文、遗漏与操作</summary>
+      {open && children}
+    </details>
+  );
 }

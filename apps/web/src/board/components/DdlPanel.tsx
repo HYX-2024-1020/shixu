@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { CalendarRange } from "lucide-react";
 import type { TimePrecision } from "../types/board";
 import { deadlineLabel, formatDateTime, isOverdue } from "../utils/board";
-import { useBoard } from "./BoardProvider";
+import { useBoard, useViewState } from "./BoardProvider";
 
 type DdlFilter = "all" | "today" | "week" | "custom";
 
@@ -22,9 +22,9 @@ export function DdlPanel() {
     const t = setInterval(() => tick((n) => n + 1), 30000);
     return () => clearInterval(t);
   }, []);
-  const [filter, setFilter] = useState<DdlFilter>("all");
-  const [start, setStart] = useState("");
-  const [end, setEnd] = useState("");
+  const [filter, setFilter] = useViewState<DdlFilter>("DdlPanel.filter", "all");
+  const [start, setStart] = useViewState("DdlPanel.start", "");
+  const [end, setEnd] = useViewState("DdlPanel.end", "");
 
   const items = useMemo<DdlItem[]>(() => {
     const planningItems = snapshot.tasks

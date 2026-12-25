@@ -17,7 +17,6 @@ export default defineConfig({
       name: "desktop",
       testIgnore: [
         "**/apple.spec.ts",
-        "**/admin-test.spec.ts",
         "**/admin-touch.spec.ts",
         "**/admin-console.spec.ts",
       ],
@@ -31,20 +30,10 @@ export default defineConfig({
       name: "mobile",
       testIgnore: [
         "**/apple.spec.ts",
-        "**/admin-test.spec.ts",
         "**/admin-touch.spec.ts",
         "**/admin-console.spec.ts",
       ],
       use: { ...devices["iPhone 13"], defaultBrowserType: "chromium", channel },
-    },
-    {
-      name: "admin-iphone",
-      testMatch: "**/admin-test.spec.ts",
-      use: {
-        ...devices["iPhone 13"],
-        browserName: "webkit",
-        channel: undefined,
-      },
     },
     {
       name: "admin-touch",

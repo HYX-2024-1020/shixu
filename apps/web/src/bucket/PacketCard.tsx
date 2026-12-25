@@ -245,9 +245,7 @@ export default function PacketCard({
             </h3>
             <p>
               {packet.status === "pending"
-                ? packet.remote
-                  ? "已经交给个人服务，完成后会自动出现在这里。"
-                  : "连接 DeepSeek 后会自动整理。你可以继续往里丢。"
+                ? "连接 DeepSeek 后会自动整理。你可以继续往里丢。"
                 : packet.status === "processing"
                   ? "原文和附件已经保存，不用在这里等着。"
                   : "原文和附件都还在，没有保存不完整的结果。"}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Attachment, Packet } from "./types";
-import { apiUrl } from "./service";
+import { readAttachmentBlob } from "./store";
 import LinkText from "./LinkText";
 import { readableFileName } from "./file-display";
 
@@ -55,17 +55,7 @@ export default function AttachmentPreview({
     setLoading(true);
     (async () => {
       try {
-        const data =
-          attachment.blob ||
-          (packet.remote
-            ? await fetch(
-                apiUrl("attachments/" + encodeURIComponent(attachment.id)),
-                { signal: controller.signal },
-              ).then((r) => {
-                if (!r.ok) throw new Error("暂时无法读取原件");
-                return r.blob();
-              })
-            : undefined);
+        const data = await readAttachmentBlob(attachment);
         if (!controller.signal.aborted) {
           setBlob(data);
           if (!data) setLoading(false);
@@ -78,7 +68,7 @@ export default function AttachmentPreview({
       }
     })();
     return () => controller.abort();
-  }, [attachment.blob, attachment.id, packet.remote]);
+  }, [attachment.blob, attachment.id, attachment.hash, attachment.type]);
   useEffect(() => {
     if (!blob) return;
     const value = URL.createObjectURL(blob);

@@ -53,8 +53,6 @@ export interface Packet {
   error: string;
   doneIds: number[];
   updatedAt: string;
-  remote?: boolean;
-  remoteDirty?: boolean;
   deletedAt?: string;
   association?: Association;
 }
@@ -120,9 +118,4 @@ export interface ItemState {
   order?: number;
   checkins?: string[];
   corrected?: boolean;
-}
-export interface BucketConfig {
-  model: string;
-  serviceUrl: string;
-  rememberKey: boolean;
 }

@@ -52,7 +52,6 @@ export default defineConfig(({ mode }) => ({
     rollupOptions: {
       input: {
         main: resolve(webRoot, "index.html"),
-        admin: resolve(webRoot, "admin-test/index.html"),
         console: resolve(webRoot, "admin/index.html"),
       },
     },

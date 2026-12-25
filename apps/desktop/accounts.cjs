@@ -629,11 +629,9 @@ class AccountWorkspace extends CloudWorkspace {
         "本机未保存且云端空间不足；已暂停上传，请另存副本或明确选择临时整理",
       );
     for (const f of manifest) {
-      const file = cache.file("files/" + f.hash);
-      const bytes =
-        cache.volatileOriginals.get(f.hash) ||
-        (fs.existsSync(file) ? fs.readFileSync(file) : null);
+      const bytes = await cache.readAttachment(f.hash);
       if (!bytes) continue;
+      if (bytes.length !== f.size) throw Error("原件大小校验失败：" + f.name);
       await this.request(
         base,
         "PUT",
@@ -667,10 +665,7 @@ class AccountWorkspace extends CloudWorkspace {
         !f.readingAvailable &&
         (f.mode === "temporary" || ["deleted", "cleaned"].includes(f.state)),
     )) {
-      const file = this.space().cache.file("files/" + f.hash);
-      const bytes =
-        this.space().cache.volatileOriginals.get(f.hash) ||
-        (fs.existsSync(file) ? fs.readFileSync(file) : null);
+      const bytes = await this.space().cache.readAttachment(f.hash);
       if (!bytes)
         throw Error("原件已清理，请在有本地副本的设备继续，或重新选择同一原件");
       await this.request(
@@ -690,6 +685,10 @@ class AccountWorkspace extends CloudWorkspace {
           "云端原件保持已清除；本次仅临时核验，停止或结束后清理";
     }
   }
+  store(method, value, lease) {
+    // Validate inside the queue, after any earlier identity switch has settled.
+    return this.serial(() => this.callLeased(method, value, lease));
+  }
   async call(method, value, lease) {
     if (this.config.active && method === "savePackets")
       value = value.map((p) => ({
@@ -702,8 +701,8 @@ class AccountWorkspace extends CloudWorkspace {
       }));
     return super.call(method, value, lease);
   }
-  async packets() {
-    const rows = await super.packets(),
+  async packets(options) {
+    const rows = await super.packets(options),
       jobs = this.readJobs();
     return rows.map((packet) => {
       const job = jobs

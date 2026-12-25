@@ -96,7 +96,7 @@ export interface BoardAdapter {
   openSource?(sourceId: string): Promise<void>;
   addResources?(files: File[], planningId: string): Promise<BoardSnapshot>;
   flush?(): Promise<void>;
-  subscribe?(listener: () => void): () => void;
+  subscribe?(listener: () => Promise<void>): () => void;
   statusMessage?(): string;
 }
 

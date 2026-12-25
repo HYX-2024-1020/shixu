@@ -28,7 +28,6 @@ export default function AccountConnection({
   notify: (message: string) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [showMore, setShowMore] = useState(false);
   const [section, setSection] = useState(conflictPacket ? "sync" : "account");
   const [taskOriginals, setTaskOriginals] = useState(false);
   const [fileNames, setFileNames] = useState<Record<string, string>>({});
@@ -510,7 +509,7 @@ export default function AccountConnection({
           </form>
         )}
         {!state?.base &&
-          (showMore || !state?.capabilities?.features.registration) && (
+          !state?.capabilities?.features.registration && (
             <button
               disabled={busy}
               onClick={() => void action("resume", undefined, true)}
@@ -527,14 +526,6 @@ export default function AccountConnection({
             </p>
           )}
       </section>
-      {false && (showAccountForm || !state?.base) && !connectionFailed && (
-        <button
-          className="account-more-settings"
-          onClick={() => setShowMore(!showMore)}
-        >
-          {showMore ? "收起更多设置" : "更多设置与本机资料"}
-        </button>
-      )}
       <div>
         {!!state?.materialUseNotice && (
           <section

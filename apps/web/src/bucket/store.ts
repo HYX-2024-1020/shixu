@@ -1,13 +1,12 @@
 import type { Packet, Attachment } from "./types";
 import type { UsageRecord } from "../../../../packages/shared/usage.mjs";
-import { ADMIN_TEST } from "./edition";
-const name = new URLSearchParams(location.search).has("preview")
-  ? new URLSearchParams(location.search).get("preview") === "relations"
-    ? "shixu-bucket-demo-relations"
-    : "shixu-bucket-demo"
-  : ADMIN_TEST
-    ? "shixu-admin-test"
-    : "shixu-bucket";
+const preview = new URLSearchParams(globalThis.location?.search).get("preview");
+const name =
+  preview === null
+    ? "shixu-bucket"
+    : preview === "relations"
+      ? "shixu-bucket-demo-relations"
+      : "shixu-bucket-demo";
 let promise: Promise<IDBDatabase> | null = null;
 // Store binary bytes instead of Blob objects: some WebKit environments abort
 // IndexedDB transactions containing Blobs. Old Blob records remain readable.
@@ -117,19 +116,22 @@ export async function putUsage(record: UsageRecord) {
 }
 export async function allPackets(includeBoard = false): Promise<Packet[]> {
   if (window.desktop)
-    return (await window.desktop.store("packets")).filter((p: Packet) => includeBoard || p.recordType !== 'board-workspace').map(
-      (p: Packet & { attachments: StoredAttachment[] }) => ({
+    return (await window.desktop.store("packets"))
+      .filter((p: Packet) => includeBoard || p.recordType !== "board-workspace")
+      .map((p: Packet & { attachments: StoredAttachment[] }) => ({
         ...p,
         attachments: decodeAttachments(p.attachments),
-      }),
-    );
+      }));
   const db = await database();
   return new Promise((resolve, reject) => {
     const tx = db.transaction("packets", "readonly"),
       r = tx.objectStore("packets").getAll();
     tx.oncomplete = () =>
       resolve(
-        r.result.filter((p: Packet) => includeBoard || p.recordType !== 'board-workspace')
+        r.result
+          .filter(
+            (p: Packet) => includeBoard || p.recordType !== "board-workspace",
+          )
           .map(
             (
               p: Omit<Packet, "attachments"> & {
@@ -244,48 +246,63 @@ async function saveDraft(value: { text: string; attachments: Attachment[] }) {
   });
 }
 
-// Add-only restore is one IndexedDB transaction; a failed import cannot leave a partial backup.
-export async function restoreBrowserSnapshot(value: {
-  packets: Packet[];
-  usage: UsageRecord[];
-  draft: { text: string; attachments: Attachment[] };
-}) {
-  if (!ADMIN_TEST) throw new Error("请在管理员测试版恢复备份");
-  await Promise.all([packetWrites, draftWrites]);
-  const packets = await Promise.all(
-    value.packets.map(async (p) => ({
-      ...p,
-      attachments: await encodeAttachments(p.attachments),
-    })),
-  );
-  const draft = {
-    ...value.draft,
-    attachments: await encodeAttachments(value.draft.attachments),
-  };
-  const db = await database();
-  return new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(["packets", "usage", "draft"], "readwrite");
-    const ps = tx.objectStore("packets"),
-      us = tx.objectStore("usage"),
-      ds = tx.objectStore("draft");
-    const oldPackets = ps.getAllKeys(),
-      oldUsage = us.getAllKeys(),
-      oldDraft = ds.get("current");
-    oldPackets.onsuccess = () => {
-      const ids = new Set(oldPackets.result);
-      for (const p of packets) if (!ids.has(p.id)) ps.add(p);
-    };
-    oldUsage.onsuccess = () => {
-      const ids = new Set(oldUsage.result);
-      for (const u of value.usage) if (!ids.has(u.id)) us.add(u);
-    };
-    oldDraft.onsuccess = () => {
-      const previous = oldDraft.result;
-      if (!previous || (!previous.text && !previous.attachments.length))
-        ds.put(draft, "current");
-    };
-    tx.oncomplete = () => resolve();
-    tx.onerror = tx.onabort = () =>
-      reject(new Error("恢复未完成，原资料保持不变，请检查剩余空间"));
-  });
+// Original bytes stay outside packet state. Coalesce concurrent preview/download reads.
+const originals = new Map<string, Blob>();
+const pendingReads = new Map<string, Promise<Blob | undefined>>();
+const cacheLimit = 32 * 1024 * 1024;
+let cachedBytes = 0;
+export async function readAttachmentBlob(
+  attachment: Attachment,
+): Promise<Blob | undefined> {
+  if (attachment.blob) return attachment.blob;
+  const { hash, type } = attachment;
+  const desktop = globalThis.window?.desktop;
+  if (!desktop || !hash || !/^[a-f0-9]{64}$/i.test(hash)) return;
+  const cached = originals.get(hash);
+  if (cached)
+    return cached.type === type ? cached : cached.slice(0, cached.size, type);
+  let read = pendingReads.get(hash);
+  if (!read) {
+    read = desktop
+      .store("readAttachment", { hash })
+      .then((result: unknown) => {
+        const raw =
+          result && typeof result === "object"
+            ? ((result as { bytes?: unknown; blob?: unknown }).bytes ??
+              (result as { blob?: unknown }).blob ??
+              result)
+            : result;
+        if (
+          !(
+            raw instanceof Blob ||
+            raw instanceof ArrayBuffer ||
+            ArrayBuffer.isView(raw)
+          )
+        )
+          return;
+        const blob =
+          raw instanceof Blob
+            ? new Blob([raw], { type })
+            : raw instanceof ArrayBuffer
+              ? new Blob([raw], { type })
+              : new Blob(
+                  [new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)],
+                  { type },
+                );
+        if (blob.size <= cacheLimit) {
+          while (originals.size >= 16 || cachedBytes + blob.size > cacheLimit) {
+            const [oldHash, oldBlob] = originals.entries().next().value!;
+            originals.delete(oldHash);
+            cachedBytes -= oldBlob.size;
+          }
+          originals.set(hash, blob);
+          cachedBytes += blob.size;
+        }
+        return blob;
+      })
+      .finally(() => pendingReads.delete(hash));
+    pendingReads.set(hash, read);
+  }
+  const blob = await read;
+  return blob && blob.type !== type ? blob.slice(0, blob.size, type) : blob;
 }

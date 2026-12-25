@@ -3,18 +3,24 @@ import { useRef, useState, type ChangeEvent } from "react";
 import { FilePlus, GripVertical } from "lucide-react";
 import { useCardDrag } from "../../bucket/useCardDrag";
 import { mergeCardOrder } from "../../bucket/card-order";
-import { useBoard } from "./BoardProvider";
+import { useBoard, useViewState } from "./BoardProvider";
 import type { ResourceItem } from "../types/board";
 
 export function LibraryPanel({
   floating = false,
 }: { floating?: boolean } = {}) {
   const { snapshot, activePlan, adapter, addResources, commit } = useBoard();
-  const [filter, setFilter] = useState<"all" | "image" | "file">("all");
-  const [view, setView] = useState<"gallery" | "table">("gallery");
-  const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [trash, setTrash] = useState(false);
+  const [filter, setFilter] = useViewState<"all" | "image" | "file">(
+    "LibraryPanel.filter",
+    "all",
+  );
+  const [view, setView] = useViewState<"gallery" | "table">(
+    "LibraryPanel.view",
+    "gallery",
+  );
+  const [notice, setNotice] = useViewState("LibraryPanel.notice", "");
+  const [busy, setBusy] = useViewState("LibraryPanel.busy", false);
+  const [trash, setTrash] = useViewState("LibraryPanel.trash", false);
   const [previewOrder, setPreviewOrder] = useState<string[] | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const resources = snapshot.resources.filter(

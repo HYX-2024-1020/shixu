@@ -1,3 +1,4 @@
+import { refreshSchedule } from "./utils/refresh";
 import type { BoardAdapter, BoardSnapshot, ResourceItem } from "./types/board";
 import { sourceEdits } from "../../../../packages/shared/board.mjs";
 import { browserBoardAction } from "./browser-store";
@@ -133,17 +134,26 @@ export class RealBoardAdapter implements BoardAdapter {
     if (window.boardHost) await this.call("openSource", { id });
     else this.onSource(id);
   }
-  subscribe(listener: () => void) {
+  subscribe(listener: () => Promise<void>) {
     const host = window.boardHost || window.desktop?.board;
-    const unsubscribe = host?.onChanged(listener);
-    // Poll only metadata/local cache; cloud polling stays in the existing main
-    // account loop. Never replace optimistic edits while a save is outstanding.
-    const timer = window.setInterval(listener, 5000);
-    window.addEventListener("focus", listener);
+    // Bucket keeps the embedded board mounted under a hidden workspace.
+    const workspace = document.querySelector(".sx-host")?.parentElement;
+    const schedule = refreshSchedule(
+      listener,
+      () => !document.hidden && !workspace?.hidden,
+      window.boardHost ? 11000 : 15000,
+    );
+    const observer = new MutationObserver(schedule.request);
+    if (workspace) observer.observe(workspace, { attributeFilter: ["hidden"] });
+    const unsubscribe = host?.onChanged(schedule.request);
+    document.addEventListener("visibilitychange", schedule.request);
+    window.addEventListener("focus", schedule.request);
     return () => {
+      schedule.stop();
+      observer.disconnect();
       unsubscribe?.();
-      clearInterval(timer);
-      window.removeEventListener("focus", listener);
+      document.removeEventListener("visibilitychange", schedule.request);
+      window.removeEventListener("focus", schedule.request);
     };
   }
 }

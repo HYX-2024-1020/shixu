@@ -19,21 +19,6 @@ const buildInfo =
     2,
   ) + "\n";
 await writeFile("dist/version.json", buildInfo);
-await writeFile(
-  "dist/admin-test/version.json",
-  JSON.stringify(
-    {
-      application: "shixu",
-      edition: "admin-test",
-      name: "管理员测试版",
-      version,
-      revision,
-      platform: "web",
-    },
-    null,
-    2,
-  ) + "\n",
-);
 const files = await readdir("dist", { recursive: true, withFileTypes: true });
 const assets = files
   .filter((file) => file.isFile())
@@ -43,17 +28,26 @@ const assets = files
       "",
     ),
   )
-  .filter((file) => file !== "sw.js" && !file.startsWith("."));
+  .filter(
+    (file) =>
+      file !== "sw.js" && !file.startsWith(".") && !file.startsWith("admin-"),
+  );
+// The shared public template still contains a retired second navigation shell.
+// Always fall back to the main shell instead of reviving an older cached entry.
+const template = (await readFile("apps/web/public/sw.js", "utf8")).replace(
+  /const path = new URL\(request\.url\)\.pathname;\s*const admin = [\s\S]*?: self\.registration\.scope;/,
+  "const entry = self.registration.scope;",
+);
 const hash = createHash("sha256")
   .update(
     assets.join("\n") +
       buildInfo +
       (await readFile("dist/index.html", "utf8")) +
-      (await readFile("apps/web/public/sw.js", "utf8")),
+      template,
   )
   .digest("hex")
   .slice(0, 12);
-const worker = (await readFile("apps/web/public/sw.js", "utf8"))
+const worker = template
   .replace(/const CACHE = [^;]+;/, `const CACHE = CACHE_PREFIX + "${hash}";`)
   .replace(
     /const PRECACHE = \[[\s\S]*?\];/,

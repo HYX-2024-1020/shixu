@@ -11,11 +11,11 @@ class BoardService {
     this.cloud = cloud;
   }
   lease() {
-    return `${this.cloud.config.active}#${this.cloud.identityGeneration || 0}`;
+    return this.cloud.lease();
   }
   async records(lease) {
     if (lease !== this.lease()) throw Error("账号已切换，请重新打开看板");
-    return this.cloud.call("packets", undefined, this.cloud.config.active);
+    return this.cloud.callLeased("packets", undefined, lease);
   }
   async load(lease) {
     const packets = await this.records(lease),
@@ -38,7 +38,7 @@ class BoardService {
         "另一个窗口或设备已经修改看板；本次输入保留，请重新读取后重试",
       );
     const board = storedBoard(value.snapshot);
-    const attachments = (prior?.attachments || []).map(({ bytes, ...a }) => {
+    const attachments = (prior?.attachments || []).map((a) => {
       const r = board.resources.find((r) => r.attachmentId === a.id);
       if (!r) throw Error("资料须先移到最近移除，不能直接删除原件引用");
       if (a.deletedAt && !r.deletedAt)
@@ -61,11 +61,7 @@ class BoardService {
     record.attachments = attachments;
     // Local commits are atomic; cloud putMany below commits all operations to one
     // durable queue write. The existing server still versions each record.
-    await this.cloud.call(
-      "savePackets",
-      [...sources, record],
-      this.cloud.config.active,
-    );
+    await this.cloud.callLeased("savePackets", [...sources, record], lease);
     return this.load(lease);
   }
   async addFiles(value, lease) {
@@ -135,7 +131,7 @@ class BoardService {
       throw Error("看板资料原件合计不得超过20 MiB");
     const record = boardPacket(board, prior, randomUUID());
     record.attachments = attachments;
-    await this.cloud.call("savePackets", [record], this.cloud.config.active);
+    await this.cloud.callLeased("savePackets", [record], lease);
     // A volatile cache is never reported as reliably saved for this library.
     const rows = await this.records(lease),
       saved = rows.find((p) => p.id === BOARD_ID);
@@ -157,12 +153,21 @@ class BoardService {
       attachment = record?.attachments.find(
         (a) => a.id === resource?.attachmentId && !a.deletedAt,
       );
-    if (!attachment || record.deletedAt || !attachment.bytes)
+    const bytes =
+      attachment && !record.deletedAt
+        ? await this.cloud.callLeased(
+            "readAttachment",
+            { hash: attachment.hash },
+            lease,
+          )
+        : null;
+    if (!bytes)
       throw Error("原件尚未下载、已移除或已清理；请先完成云同步或恢复原件");
+    if (bytes.length !== attachment.size) throw Error("原件大小校验失败");
     return {
       name: attachment.name,
       type: attachment.type,
-      bytes: attachment.bytes,
+      bytes,
     };
   }
 }

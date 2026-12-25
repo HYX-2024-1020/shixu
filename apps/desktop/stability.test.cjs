@@ -591,9 +591,10 @@ test("signed cloud original purge is atomic, shared bytes survive and orphan cap
     true,
   );
   assert.deepEqual(
-    (await client.packets()).find((p) => p.id === "shared").attachments[0]
-      .bytes,
-    Uint8Array.from(bytes).buffer,
+    await client.store("readAttachment",
+      (await client.packets()).find((p) => p.id === "shared").attachments[0],
+      client.lease()),
+    Buffer.from(bytes),
   );
   assert.deepEqual(client.status().account.wallet, walletBefore);
   const latest = client
@@ -620,4 +621,77 @@ test("signed cloud original purge is atomic, shared bytes survive and orphan cap
     "cancelled",
   );
   assert.equal(calls, 0);
+});
+
+test("store rejects queued stale reads and writes after switching away and back", async (t) => {
+  const root = await fixture(t);
+  const cloud = new AccountWorkspace({
+    root,
+    local: new DesktopStore(path.join(root, "local")),
+    seal: async (s) => Buffer.from(s),
+  });
+  const lease = cloud.lease();
+  await cloud.store("saveDraft", { text: "local", attachments: [] }, lease);
+  const local = cloud.config;
+  const change = cloud.serial(async () => {
+    await cloud.configure({
+      active: "account:a",
+      devices: { "account:a": { userId: "a" } },
+    });
+    await cloud.configure(local);
+  });
+  await Promise.all([
+    change,
+    assert.rejects(cloud.store("draft", null, lease), /已切换/),
+    assert.rejects(
+      cloud.store("saveDraft", { text: "stale", attachments: [] }, lease),
+      /已切换/,
+    ),
+    assert.rejects(
+      cloud.store("readAttachment", { hash: "0".repeat(64) }, lease),
+      /已切换/,
+    ),
+  ]);
+  assert.notEqual(cloud.lease(), lease);
+  await assert.rejects(cloud.store("packets", null, local.active), /已切换/);
+  assert.equal((await cloud.store("draft", null, cloud.lease())).text, "local");
+});
+
+test("preload binds both bridges to the document, refreshing only on account reload", async () => {
+  const { runInNewContext } = require("node:vm");
+  const code = await fs.readFile(path.join(__dirname, "preload.cjs"), "utf8");
+  let lease = "account:a#1";
+  const load = () => {
+    let bridge;
+    const electron = {
+      contextBridge: {
+        exposeInMainWorld: (_, api) => {
+          bridge = api;
+        },
+      },
+      ipcRenderer: {
+        invoke: async (channel, method, value, captured) => {
+          if (channel === "workspace") return lease;
+          if (captured !== lease) throw Error("资料空间已切换");
+          return [method, value];
+        },
+      },
+    };
+    runInNewContext(code, {
+      require: () => electron,
+      process: { platform: "darwin" },
+    });
+    return bridge;
+  };
+  const old = load();
+  lease = "account:b#2";
+  await assert.rejects(old.store("packets"), /已切换/);
+  await assert.rejects(old.board.invoke("load"), /已切换/);
+  const fresh = load();
+  assert.equal(fresh.platform, "darwin");
+  assert.deepEqual(await fresh.store("readAttachments", []), [
+    "readAttachments",
+    [],
+  ]);
+  assert.deepEqual(await fresh.board.invoke("load"), ["load", undefined]);
 });
