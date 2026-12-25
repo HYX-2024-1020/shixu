@@ -2,15 +2,12 @@ import { ensureDatabaseSchema } from "../database-schema.mjs";
 import { READING_TASKS_SCHEMA } from "../database-schemas.mjs";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { SyncError } from "../sync-store.mjs";
-import { validateResult } from "../generated/ai-core.mjs";
 import {
   coverageOnly,
   modelMaterial,
   modelBatches,
   sha256,
   READER_VERSION,
-  NORMALIZATION_VERSION,
 } from "./material.mjs";
 import { validateUsage } from "./ledger.mjs";
 import { ReadingRoots } from "./roots.mjs";
@@ -20,173 +17,25 @@ import { ReadingAssociation } from "./association.mjs";
 import { ReadingChat } from "./chat.mjs";
 import { ReadingDiagnostics } from "./diagnostics.mjs";
 import { ReadingVisualReview } from "./visual-review.mjs";
-import { ReadingMerge, MERGE_VERSION } from "./merge.mjs";
+import { ReadingMerge } from "./merge.mjs";
 import { isImageName } from "./image.mjs";
 import { ReadingRemainders } from "./remainders.mjs";
-import { sourceLocation } from "../../../packages/shared/reading-view.mjs";
+import {
+  TASK_ACTIVE_STATES as active,
+  validTaskId as validId,
+  taskError as error,
+  TASK_VERSIONS as versions,
+  validatePaidResult,
+  inputRevision,
+  boundTaskQuotes,
+} from "./task-validation.mjs";
+import {
+  buildReadingFingerprint,
+  previewTask,
+  publishTask,
+} from "./task-publisher.mjs";
 
-const active = ["queued", "running", "applying"];
-const validId = (v) => typeof v === "string" && /^[\w-]{1,90}$/.test(v);
-const error = (code) =>
-  new SyncError(
-    409,
-    code,
-    code === "MATERIAL_DECIDED"
-      ? "材料已保留或删除，原任务不再继续；普通卡片与已有费用保留"
-      : code === "ASSOCIATION_INPUT_CHANGED"
-        ? "历史事项已变化，已付费进度保留；可收下本次结果或重新整理"
-        : code === "REMAINDER_REQUIRED"
-          ? "这次投递已收下部分事项，请选择完成剩余材料；如需重新整理全部，请另建投递以保留已收下事项"
-          : code === "ACTIVE_TIME_RECONCILIATION"
-            ? "任务活跃时间待核对，请联系维护者；已完成进度保留"
-            : code === "CHECKPOINT_NO_PROGRESS"
-              ? "累计24次调用未取得新增有效块，需核对后继续"
-              : code === "CHECKPOINT_RECONCILIATION"
-                ? "历史任务的累计调用检查点待核对，已完成进度保留"
-                : code === "TASK_SLOT_FULL"
-                  ? "还有一项任务正在处理，请等它完成或暂停后重试；本次资料已保留"
-                  : code === "STALE_TASK"
-                    ? "任务状态已变化，请刷新后再操作"
-                    : code === "EXECUTION_LIMIT"
-                      ? "该投递累计活跃时间已用尽，请联系维护者核对"
-                      : code === "WINDOW_STATE_RECONCILIATION"
-                        ? "读取进度与独立记录不一致，已暂停；请联系维护者核对"
-                        : code === "SAFETY_RECONCILIATION"
-                          ? "资料进度与安全记录不一致，请联系维护者核对；累计费用与时间保留"
-                          : code === "SERVICE_CLOSING"
-                            ? "服务正在关闭，请稍后重试"
-                            : code,
-  );
-const versions = {
-  reader: READER_VERSION,
-  normalization: NORMALIZATION_VERSION,
-  prompt: "reading/3-visual-grounding",
-  schema: "bucket/1",
-};
-
-function validatePaidResult(
-  raw,
-  sources,
-  date,
-  { certifiedReuse = false } = {},
-) {
-  // Empty optional lists carry no facts. Models sometimes omit them despite
-  // the example schema; accept absence only, never coerce malformed content.
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    raw = {
-      ...raw,
-      warnings: raw.warnings === undefined ? [] : raw.warnings,
-      items: Array.isArray(raw.items)
-        ? raw.items.map((item) => {
-            if (!item || typeof item !== "object") return item;
-            const normalized = { ...item };
-            for (const field of ["facts", "nextSteps", "uncertainties"])
-              if (normalized[field] === undefined) normalized[field] = [];
-            return normalized;
-          })
-        : raw.items,
-    };
-  }
-  if (
-    !raw ||
-    Buffer.byteLength(JSON.stringify(raw)) > 1024 * 1024 ||
-    !Array.isArray(raw.items) ||
-    raw.items.length > 40 ||
-    typeof raw.summary !== "string" ||
-    raw.summary.length > 1600 ||
-    !Array.isArray(raw.warnings) ||
-    raw.warnings.length > (sources.some((s) => s.image) ? 9 : 8)
-  )
-    throw Error("INVALID_MODEL_OUTPUT");
-  for (const item of raw.items) {
-    if (
-      !item ||
-      typeof item.title !== "string" ||
-      item.title.length > 150 ||
-      typeof item.summary !== "string" ||
-      item.summary.length > 2000
-    )
-      throw Error("INVALID_MODEL_OUTPUT");
-    for (const [field, cap] of Object.entries({
-      facts: 40,
-      nextSteps: 8,
-      uncertainties: 8,
-      evidence: 8,
-    }))
-      if (!Array.isArray(item[field]) || item[field].length > cap)
-        throw Object.assign(Error("INVALID_MODEL_OUTPUT"), {
-          validationRule: field + "-shape",
-        });
-    for (const quote of item.evidence) {
-      const source = sources.find((s) => s.id === quote.sourceId);
-      if (
-        !source ||
-        typeof quote.quote !== "string" ||
-        quote.quote.length > 500 ||
-        (!source.image && !source.text.includes(quote.quote))
-      )
-        throw Error("INVALID_MODEL_SOURCE");
-    }
-    for (const field of ["facts", "nextSteps", "uncertainties"])
-      if (item[field].some((s) => typeof s !== "string" || s.length > 500))
-        throw Error("INVALID_MODEL_OUTPUT");
-  }
-  // Exact reuse has already verified the immutable paid-result hash, current
-  // image hashes, range IDs, capture date and model/prompt/schema context. Keep
-  // locator-only citations after the shared 2000-character privacy cap without
-  // inventing a transcription or paying again to reconstruct discarded quotes.
-  if (certifiedReuse && sources.every((s) => s.image))
-    return structuredClone(raw);
-  const validatedSources = sources.map((source) => {
-    if (!source.image) return source;
-    const quotes = raw.items.flatMap((item) =>
-      item.evidence.filter((e) => e.sourceId === source.id).map((e) => e.quote),
-    );
-    if (quotes.reduce((n, q) => n + q.length, 0) > 2000)
-      throw Error("INVALID_MODEL_SOURCE");
-    return { ...source, text: quotes.length ? quotes.join("\n") : source.text };
-  });
-  const validated = validateResult(raw, validatedSources, date);
-  const imageWarning = "图像内容由模型识别，请对照原图核对文字、日期和关系";
-  if (
-    sources.some((s) => s.image) &&
-    !validated.warnings.includes(imageWarning)
-  )
-    validated.warnings.push(imageWarning);
-  return validated;
-}
-
-export function inputRevision(store, packetId) {
-  const r = store.record(packetId);
-  if (!r || r.purged || r.deletedAt) throw error("INPUT_DELETED");
-  const files = (r.data.attachments || [])
-    .filter((f) => !f.deletedAt)
-    .map((f) => {
-      // Authoritative original bytes, including on continue; a descriptor is not
-      // proof that an original still exists or retains its hash.
-      let original;
-      try {
-        original = store.files.get(packetId, f.id, { forReading: true });
-      } catch (cause) {
-        if (cause.code === "NOT_FOUND") throw error("REUPLOAD_REQUIRED");
-        throw cause;
-      }
-      return {
-        id: original.id,
-        name: original.name,
-        hash: original.hash,
-        size: original.size,
-      };
-    });
-  return sha256(
-    JSON.stringify({
-      text: (r.data.text || "").replace(/\r\n?/g, "\n"),
-      captureDate: r.data.captureDate,
-      files,
-      versions,
-    }),
-  );
-}
+export { inputRevision };
 
 // Opt-in execution kernel. Existing v3 routes do NOT import or enable this
 // module. A production v4 router/migration must supply authoritative account,
@@ -716,245 +565,13 @@ export class ReadingTasks {
     return this.get(id);
   }
   preview(id, offset = 0) {
-    const task = this.get(id);
-    if (!task || task.state === "purged" || this.chat.isChat(id))
-      throw error("TASK_NOT_FOUND");
-    if (
-      !this.store.record(task.packet) ||
-      this.store.record(task.packet).purged
-    )
-      throw error("INPUT_DELETED");
-    if (!Number.isSafeInteger(offset) || offset < 0)
-      throw error("INVALID_PREVIEW_OFFSET");
-    const items = [];
-    const coverage = JSON.parse(task.coverage);
-    let seen = 0,
-      bytes = 0,
-      nextOffset = null;
-    blocks: for (const block of this.db
-      .prepare("SELECT * FROM reading_blocks WHERE task=? ORDER BY rowid")
-      .iterate(id)) {
-      const effective = this.visual.effective(task, block, true);
-      if (!effective) continue;
-      for (const item of effective.result.items) {
-        if (seen < offset) {
-          seen++;
-          continue;
-        }
-        const entry = {
-          ...item,
-          evidence: (item.evidence || []).map((evidence) => ({
-            ...evidence,
-            name:
-              sourceLocation(coverage, evidence.sourceId) || evidence.sourceId,
-          })),
-        };
-        const size = Buffer.byteLength(JSON.stringify(entry));
-        if (items.length >= 8 || (items.length && bytes + size > 200000)) {
-          nextOffset = seen;
-          break blocks;
-        }
-        if (size > 200000) throw error("INVALID_MODEL_OUTPUT");
-        items.push({ ...entry, previewKey: `${id}_${seen++}` });
-        bytes += size;
-      }
-    }
-    return {
-      taskId: id,
-      generation: task.generation,
-      items,
-      nextOffset,
-      published: ["done", "partial"].includes(task.state),
-      readOnly: true,
-    };
+    return previewTask(this, id, offset);
   }
   readingFingerprint(task, ranges) {
-    return sha256(
-      JSON.stringify([
-        task.input_revision,
-        versions,
-        this.modelVersion,
-        ranges,
-      ]),
-    );
+    return buildReadingFingerprint(task, this.modelVersion, ranges);
   }
   publish(task, coverage, partial = false, afterPublication) {
-    const id = task.id;
-    const isChat = this.chat.isChat(id);
-    const rawBlocks = this.db
-      .prepare("SELECT * FROM reading_blocks WHERE task=? ORDER BY rowid")
-      .all(id);
-    let selected;
-    try {
-      selected = rawBlocks
-        .map((block) => ({
-          block,
-          effective: isChat
-            ? { result: JSON.parse(block.result) }
-            : this.visual.effective(task, block, partial),
-        }))
-        .filter((row) => row.effective);
-    } catch (e) {
-      if (e.message === "SAFETY_RECONCILIATION")
-        this.roots.block(id, e.message);
-      throw e;
-    }
-    if (partial && !selected.length) throw error("VISUAL_REVIEW_REQUIRED");
-    const selectedKeys = new Set(selected.map((row) => row.block.fingerprint));
-    const blocks = selected.map((row) => row.effective.result);
-    const result = isChat
-      ? null
-      : {
-          summary: blocks.map((b) => b.summary).join("\n"),
-          warnings: blocks.flatMap((b) => b.warnings),
-          items: blocks.flatMap((b) => b.items),
-        };
-    if (!isChat && selected.length < rawBlocks.length)
-      result.warnings.push(
-        `另有${rawBlocks.length - selected.length}个已识别图像块尚未完成依据核对，未收下`,
-      );
-    const semantic = !isChat ? this.merge.result(task, partial) : null;
-    if (semantic) result.items = semantic.items;
-    if (semantic?.warnings) result.warnings.push(...semantic.warnings);
-    const history = !isChat ? this.association.result(task, partial) : null;
-    if (history) result.warnings.push(...history.warnings);
-    if (
-      !isChat &&
-      partial &&
-      (this.association.active(id) ||
-        ["ASSOCIATION_CONTEXT_LIMIT", "ASSOCIATION_INPUT_CHANGED"].includes(
-          task.reason,
-        ))
-    )
-      result.warnings.push("收下部分结果，未应用历史事项关联");
-    if (!isChat && result.items.length > 1 && (!semantic || partial))
-      result.warnings.push(
-        partial
-          ? "收下部分结果，跨块语义核对尚未全部完成"
-          : "未启用跨块语义核对，可能存在重复或未关联事项",
-      );
-    const processed = this.db
-      .prepare(
-        "SELECT fingerprint,ranges FROM reading_block_ranges WHERE task=? ORDER BY rowid",
-      )
-      .all(id)
-      .filter((r) => selectedKeys.has(r.fingerprint))
-      .flatMap((r) => JSON.parse(r.ranges));
-    const processedKeys = new Set(processed.map((r) => JSON.stringify(r)));
-    const processingCoverage = {
-      partial,
-      processed,
-      unread: coverage.flatMap((c) =>
-        (c.uncovered || [])
-          .filter((r) =>
-            [
-              "PDF_WINDOW_PENDING",
-              "PDF_VISUAL_WINDOW_PENDING",
-              "ARCHIVE_WINDOW_PENDING",
-              "IMAGE_WINDOW_PENDING",
-            ].includes(r.code),
-          )
-          .map((r) => ({ ...r, name: c.name })),
-      ),
-      pending: coverage
-        .flatMap((c) => c.covered || [])
-        .filter((r) => !processedKeys.has(JSON.stringify(r))),
-    };
-    // The store's beforeCommit hook performs every task/publication mutation
-    // atomically, including an accept-partial operation receipt.
-    this.store.apply(
-      task.device,
-      {
-        opId: "reading_" + id,
-        id: task.packet,
-        type: "put",
-        baseVersion: task.base_version,
-        data: isChat
-          ? this.chat.publication(task)
-          : this.remainders.append(task, {
-              result,
-              status: "ready",
-              readingCoverage: coverage,
-              processingCoverage,
-              itemIds: result.items.map((_, i) => `${id}_item_${i}`),
-              ...(semantic || history
-                ? {
-                    association: {
-                      links: [
-                        ...(semantic?.related || []).map(
-                          ([from, target], i) => ({
-                            id: `${id}_relation_${i}`,
-                            from: `${task.packet}#${id}_item_${from}`,
-                            target: `${task.packet}#${id}_item_${target}`,
-                            relation: "related",
-                            reason: "本次投递已读取事项的模型语义关联",
-                            title:
-                              result.items[from].group ||
-                              result.items[from].title,
-                          }),
-                        ),
-                        ...(history?.links || []),
-                      ],
-                    },
-                    historyAssociation: history
-                      ? {
-                          version: history.version,
-                          complete: history.complete,
-                          candidates: history.candidates,
-                        }
-                      : null,
-                    ...(semantic
-                      ? {
-                          semanticMerge: {
-                            version: MERGE_VERSION,
-                            originalItems: semantic.originalItems,
-                            mergedItems: semantic.mergedItems,
-                            complete: !partial && semantic.complete !== false,
-                          },
-                        }
-                      : {}),
-                  }
-                : { association: { links: [] }, historyAssociation: null }),
-              sources: [],
-              updatedAt: new Date().toISOString(),
-            }),
-      },
-      this.store.epoch,
-      {
-        taskId: id,
-        generation: task.generation,
-        beforeValidate: () => {
-          // A chat changes its saved-item dependency; verify the old context
-          // inside this transaction before applying the patch itself.
-          if (isChat && this.revision(task) !== task.input_revision)
-            throw error("INPUT_CHANGED");
-          if (!isChat && this.association.active(id))
-            this.association.plan(task);
-        },
-        beforeCommit: (response) => {
-          const current = this.get(id);
-          if (
-            current.generation !== task.generation ||
-            !["running", "paused", "interrupted", "error", "conflict"].includes(
-              current.state,
-            )
-          )
-            throw error("STALE_TASK");
-          if (!isChat && this.revision(task) !== task.input_revision)
-            throw error("INPUT_CHANGED");
-          this.db
-            .prepare("INSERT INTO reading_publications VALUES(?,?)")
-            .run(id, response.acceptedVersion);
-          this.db
-            .prepare(
-              "UPDATE reading_tasks SET state=? WHERE id=? AND generation=?",
-            )
-            .run(partial ? "partial" : "done", id, task.generation);
-          afterPublication?.();
-        },
-      },
-    );
-    return this.get(id);
+    return publishTask(this, task, coverage, partial, afterPublication);
   }
   #windowCapabilities() {
     return {
@@ -1737,50 +1354,6 @@ export class ReadingTasks {
     }
   }
   boundQuotes(id, result, readable, batch) {
-    const quoteTotals = new Map();
-    const attachments = new Map(
-      JSON.parse(this.get(id).coverage).flatMap((m) =>
-        (m.covered || []).map((r) => [r.sourceId, m.attachmentId]),
-      ),
-    );
-    for (const row of this.db
-      .prepare("SELECT result FROM reading_blocks WHERE task=?")
-      .all(id))
-      for (const item of JSON.parse(row.result).items)
-        for (const evidence of item.evidence) {
-          const attachment = attachments.get(evidence.sourceId);
-          if (attachment)
-            quoteTotals.set(
-              attachment,
-              (quoteTotals.get(attachment) || 0) + evidence.quote.length,
-            );
-        }
-    for (const item of result.items)
-      for (const evidence of item.evidence) {
-        const segment = batch.find((s) => s.sourceId === evidence.sourceId);
-        if (
-          !segment ||
-          evidence.quote.length > 500 ||
-          (!segment.image && !segment.text.includes(evidence.quote))
-        )
-          throw Error("INVALID_MODEL_SOURCE");
-        const attachment = readable.find((m) =>
-          m.segments.some((s) => s.sourceId === evidence.sourceId),
-        ).attachmentId;
-        const available = Math.max(
-          0,
-          2000 - (quoteTotals.get(attachment) || 0),
-        );
-        if (evidence.quote.length > available) {
-          evidence.quote = evidence.quote.slice(0, available);
-          if (/[\ud800-\udbff]$/.test(evidence.quote))
-            evidence.quote = evidence.quote.slice(0, -1);
-        }
-        quoteTotals.set(
-          attachment,
-          (quoteTotals.get(attachment) || 0) + evidence.quote.length,
-        );
-      }
-    return result;
+    return boundTaskQuotes(this, id, result, readable, batch);
   }
 }

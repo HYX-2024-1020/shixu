@@ -9,6 +9,7 @@ import { LEDGER_CORE_SCHEMA } from "../../apps/server/database-schemas.mjs";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const files = [
   "apps/server/admin-service.mjs",
+  "apps/server/admin-alerts.mjs",
   "apps/server/admin-backend.mjs",
   "apps/server/admin-risk.mjs",
   "apps/server/cloud-operations.mjs",
@@ -22,8 +23,8 @@ const files = [
   "apps/server/sync-jobs.mjs", "apps/server/generated/ai-core.mjs",
   "apps/server/sync-files.mjs",
   "apps/server/originals.mjs",
-  "apps/server/sync-accounts.mjs", "apps/server/sync-multi-user.mjs", "apps/server/tenant-pool.mjs", "apps/server/sync-admin.mjs", "apps/server/sync-provider.mjs",
-  "apps/server/reading/remainders.mjs", "apps/server/reading/chat.mjs", "apps/server/reading/association.mjs", "apps/server/reading/routes.mjs", "apps/server/reading/tasks.mjs", "apps/server/reading/reader-utils.mjs", "apps/server/reading/png-codec.mjs", "apps/server/reading/material.mjs", "apps/server/reading/image.mjs", "apps/server/reading/jpeg.mjs", "apps/server/reading/jpeg-reader.cjs", "apps/server/reading/jpeg-reader.LICENSE",
+  "apps/server/sync-accounts.mjs", "apps/server/sync-http.mjs", "apps/server/sync-multi-user.mjs", "apps/server/tenant-pool.mjs", "apps/server/sync-admin.mjs", "apps/server/sync-provider.mjs",
+  "apps/server/reading/remainders.mjs", "apps/server/reading/chat.mjs", "apps/server/reading/association.mjs", "apps/server/reading/route-views.mjs", "apps/server/reading/routes.mjs", "apps/server/reading/task-validation.mjs", "apps/server/reading/task-publisher.mjs", "apps/server/reading/tasks.mjs", "apps/server/reading/reader-utils.mjs", "apps/server/reading/png-codec.mjs", "apps/server/reading/material.mjs", "apps/server/reading/image.mjs", "apps/server/reading/jpeg.mjs", "apps/server/reading/jpeg-reader.cjs", "apps/server/reading/jpeg-reader.LICENSE",
   "apps/server/reading/diagnostics.mjs",
   "apps/server/reading/ledger.mjs", "apps/server/reading/scheduler.mjs", "apps/server/reading/roots.mjs",
   "apps/server/accounts-v4.mjs",

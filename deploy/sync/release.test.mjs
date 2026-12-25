@@ -1064,6 +1064,7 @@ test("release starts independently; two devices, restart, WAL backup and restore
     ]);
     assert.deepEqual((await readdir(join(release, "apps/server"))).sort(), [
       "accounts-v4.mjs",
+      "admin-alerts.mjs",
       "admin-backend.mjs",
       "admin-risk.mjs",
       "admin-service.mjs",
@@ -1081,6 +1082,7 @@ test("release starts independently; two devices, restart, WAL backup and restore
       "sync-accounts.mjs",
       "sync-admin.mjs",
       "sync-files.mjs",
+      "sync-http.mjs",
       "sync-jobs.mjs",
       "sync-multi-user.mjs",
       "sync-provider.mjs",
@@ -1134,9 +1136,12 @@ test("release starts independently; two devices, restart, WAL backup and restore
       "remainders.mjs",
       "reuse.mjs",
       "roots.mjs",
+      "route-views.mjs",
       "routes.mjs",
       "scheduler.mjs",
       "schema.mjs",
+      "task-publisher.mjs",
+      "task-validation.mjs",
       "tasks.mjs",
       "visual-review.mjs",
       "webp.mjs",
