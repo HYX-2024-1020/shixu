@@ -1,6 +1,12 @@
 # 拾序项目交接
 
-包版本 `0.3.33`。接手先看当前 Git 分支、远端 `origin/main` 及开放 Issue/PR，再结合 [AGENTS.md](../AGENTS.md) 和 [贡献流程](../.github/CONTRIBUTING.md) 推进。部署、本机安装与微信审核状态需分别查证。[当前基线](current-baseline.md) · [文档导航](README.md) · [历史归档](archive/README.md) · [更新日志](CHANGELOG.md)
+源码版本 `0.4.0`（待发布）。接手先看当前 Git 分支、远端 `origin/main` 及开放 Issue/PR，再结合 [AGENTS.md](../AGENTS.md) 和 [贡献流程](../.github/CONTRIBUTING.md) 推进。部署、本机安装与微信审核状态需分别查证。[当前基线](current-baseline.md) · [文档导航](README.md) · [历史归档](archive/README.md) · [更新日志](CHANGELOG.md)
+
+## 0.4.0 发布交接
+
+- **ECS** 升级后核验 `/api/v4/capabilities`，确认 `shixu-cloud-tariff.timer` 已停用、对应服务无失败状态，并核对 `shixu-cloud-operations.timer` 下次执行时间及每日一致备份结果。
+- **桌面端** 在同一发布提交构建 Windows x64 安装器，并从合入后的 main 手动运行 [Mac 构建工作流](../.github/workflows/release-mac.yml)，保持启动冒烟开启。14 天内下载 `shixu-macos-arm64` 与 `shixu-macos-x64`，比对 JSON 中的版本、提交、架构与字节数，运行 `shasum -a 256 -c 文件名.dmg.sha256` 后合并校验清单。Windows 使用 `v0.4.0`，Mac 单独发布到 `mac-v0.4.0`，保留 Windows 为 latest。
+- **微信与网站** 微信上传、真机互通、审核和发布逐项记录。确认两端下载链接可用后再部署官网，Web 主应用另行发布并核对入口。
 
 ## 1. 项目定位与核心功能
 
@@ -76,4 +82,4 @@ flowchart TD
   - **旧数据向后兼容**：`apps/web/src/bucket/Results.tsx` 保留 `packetId:index` 回退；`apps/web/src/bucket/store.ts` 保留 WebKit 写字节 / 读旧 Blob 与桌面按需读取 `readAttachmentBlob` 兼容。
   - **四项 Electron 间接依赖**（`boolean@3.2.0`、`glob@7.2.3`、`inflight@1.0.6`、`rimraf@2.6.3`）：来自 `electron-builder`，保持锁版本。
 
-维护参考：[桌面产品计划](desktop-product-plan.md) · [桌面实现](desktop-implementation.md) · [Windows 发行记录](https://github.com/HYX-2024-1020/shixu/releases/latest) · [0.3.33 发行说明](releases/windows-0.3.33.md) · [拾序官网](https://www.shixunote.top/)
+维护参考：[桌面产品计划](desktop-product-plan.md) · [桌面实现](desktop-implementation.md) · [Windows 发行记录](https://github.com/HYX-2024-1020/shixu/releases/latest) · [Windows 0.4.0](releases/windows-0.4.0.md) · [Mac 0.4.0](releases/macos-0.4.0.md) · [拾序官网](https://www.shixunote.top/)

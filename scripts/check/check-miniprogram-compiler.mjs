@@ -138,7 +138,7 @@ assert.ok(!view().filter((node) => node.attr?.class?.includes("skin-mascot"))
   .some((stage) => nodes(stage).some((node) => node.attr?.class === "skin-bubble")));
 assert.ok(view().some((node) => node.attr?.class === "ai-quota"
   && node.children.includes("已用 ¥0.15 · 可用 ¥2.85")));
-page.setData({ tab: "world" });
+page.switchTab({ currentTarget: { dataset: { tab: "world" } } });
 assert.ok(view().some((node) => node.attr?.bindrefresherrefresh === "refreshWorld"));
 assert.ok(view().some((node) => node.attr?.class === "world-sync-footer"));
 assert.ok(!view().some((node) => node.attr?.bindtap === "refreshWorld"));
@@ -355,7 +355,8 @@ assert.ok(
   "DDL verification action compiled",
 );
 const ddlRow = page.data.ddlSections.flatMap((section) => section.rows)[0];
-page.setData({ tab: "world", expandedCardId: ddlRow.id });
+page.switchTab({ currentTarget: { dataset: { tab: "world" } } });
+page.setData({ expandedCardId: ddlRow.id });
 const worldNodes = view();
 assert.ok(
   worldNodes.some((node) => node.attr?.class?.includes("xc-title")),
@@ -378,7 +379,7 @@ assert.ok(
   ),
   "compact detail control retains the accessible original/material entry",
 );
-page.setData({ tab: "ddl" });
+page.switchTab({ currentTarget: { dataset: { tab: "ddl" } } });
 
 const countdownNode = view().find((node) =>
   node.attr?.class?.includes("ddl-countdown"),

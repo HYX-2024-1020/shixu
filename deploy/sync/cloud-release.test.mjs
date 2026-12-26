@@ -36,7 +36,7 @@ async function syntheticBaseRelease(directory) {
   const manifest =
     JSON.stringify(
       {
-        version: "0.3.33",
+        version: "0.4.0",
         ledgerCoreVersion: MIN_LEDGER_CORE_VERSION,
         releaseId: "sync-synthetic-test",
         nodeMajor: 24,

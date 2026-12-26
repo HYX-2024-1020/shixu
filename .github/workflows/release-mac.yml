@@ -1,0 +1,68 @@
+name: Build macOS DMGs
+
+on:
+  workflow_dispatch:
+    inputs:
+      verify_smoke:
+        description: Smoke-test the packaged app
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS DMG (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64, output: mac-arm64 }
+          - { runner: macos-15-intel, arch: x64, output: mac }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run desktop:build
+      - run: npx --no-install electron-builder --mac --${{ matrix.arch }} --publish never
+      - name: Verify packaged app
+        if: inputs.verify_smoke
+        env:
+          SHIXU_PACKAGED_EXE: ${{ github.workspace }}/release/${{ matrix.output }}/拾序.app/Contents/MacOS/拾序
+        run: node scripts/desktop/desktop-mac-smoke.mjs
+      - name: Record checksum and build metadata
+        working-directory: release
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          VERSION=$(node -p "require('../package.json').version")
+          export VERSION
+          export DMG="Shixu-${VERSION}-mac-${ARCH}.dmg"
+          test -s "$DMG"
+          shasum -a 256 "$DMG" > "$DMG.sha256"
+          node <<'NODE'
+          const fs = require('node:fs');
+          const { VERSION: version, ARCH: arch, GITHUB_SHA: commit, DMG: dmg } = process.env;
+          const bytes = fs.statSync(dmg).size;
+          const sha256 = fs.readFileSync(dmg + '.sha256', 'utf8').split(' ')[0];
+          const metadata = { version, arch, commit, dmg, bytes, sha256 };
+          fs.writeFileSync('mac-build-' + arch + '.json', JSON.stringify(metadata, null, 2) + '\n');
+          NODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shixu-macos-${{ matrix.arch }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            release/Shixu-*-mac-${{ matrix.arch }}.dmg
+            release/Shixu-*-mac-${{ matrix.arch }}.dmg.sha256
+            release/mac-build-${{ matrix.arch }}.json
