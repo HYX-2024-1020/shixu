@@ -6,12 +6,12 @@
 
 | 模块 | 当前基线 | 核心入口与说明 |
 | --- | --- | --- |
-| **主线源码** | 包版本 **0.3.33**（`main`，已完成 2026-12-26 全面重构） | 唯一主仓库 `shixu/`，单向分层 `packages/{contracts,domain,sync-core,reading-core,client-core,design-tokens,shared}` + `apps/{web,desktop,miniprogram,server,website}`，全仓 0 循环依赖并启用 CI 架构门禁。 |
-| **Windows / macOS 桌面端** | Windows 公开发布 **[v0.3.33](https://github.com/HYX-2024-1020/shixu/releases/latest)**（主线已含 macOS 桌面支持与元数据/原件分离） | 含桌面四视图看板、按需原件读取（列表 0 B 原件读取）、统一工作区租约与 IPC 命令表校验；详见 [Windows 0.3.33 说明](releases/windows-0.3.33.md) 与 [Windows 指南](guides/windows.md)。 |
-| **微信小程序** | 已上传开发版 **0.3.31**（`bf0251e`；主线已重构控制器与增量渲染） | 备案与代码审核流程由 [#133](https://github.com/HYX-2024-1020/shixu/issues/133) 与真机反馈 [#135](https://github.com/HYX-2024-1020/shixu/issues/135) 跟踪；详见 [小程序指南](../apps/miniprogram/README.md)。 |
-| **阿里云服务与管理台** | 现网 **0.3.30**（主线已瘦身去商业核账并完成 SQL 批量化与模块化） | 主线采用个人自用轻量用量统计 + 可配日/月预算与调用熔断；现网实际部署另行跟踪，详见 [同步部署说明](../deploy/sync/README.md)。 |
-| **拾序官网** | 现网实机截图版 | 公开地址 [https://www.shixunote.top/](https://www.shixunote.top/)，静态源码位于 `apps/website/`，CI 由 `npm run site:check` 校验。 |
-| **纯浏览器模式** | 主入口 `/`（保留纯浏览器直填 DeepSeek Key 与本地 ZIP 导出） | 原独立 `admin-test/` 入口与 v1 个人服务已于 2026-12-26 退役收敛。 |
+| **发布源码** | **0.4.0**（基于 2026-12-26 重构，待发布） | 唯一主仓库 `shixu/`，单向分层 `packages/{contracts,domain,sync-core,reading-core,client-core,design-tokens,shared}` + `apps/{web,desktop,miniprogram,server,website}`，全仓 0 循环依赖并启用 CI 架构门禁。 |
+| **Windows / macOS 桌面端** | Windows x64、Mac arm64 / x64 目标版本 **0.4.0**，安装包待发布。上一版为 0.3.33。 | 含桌面四视图看板、按需原件读取（列表 0 B 原件读取）、统一工作区租约与 IPC 命令表校验；详见 [Windows 0.4.0](releases/windows-0.4.0.md) 与 [Mac 0.4.0](releases/macos-0.4.0.md)。 |
+| **微信小程序** | 源码 **0.4.0** 待上传与审核，上次记录的开发版为 **0.3.31**（`bf0251e`） | 备案与代码审核流程由 [#133](https://github.com/HYX-2024-1020/shixu/issues/133) 与真机反馈 [#135](https://github.com/HYX-2024-1020/shixu/issues/135) 跟踪；详见 [小程序指南](../apps/miniprogram/README.md)。 |
+| **阿里云服务与管理台** | **0.4.0** 部署待核实。安装脚本停用旧价格检查，保留每日一致备份和维护。 | 主线采用个人自用轻量用量统计 + 可配日/月预算与调用熔断；现网实际部署另行跟踪，详见 [同步部署说明](../deploy/sync/README.md)。 |
+| **拾序官网** | 0.4.0 下载指引待部署，保留 Windows 0.3.31 示例截图 | 公开地址 [https://www.shixunote.top/](https://www.shixunote.top/)，静态源码位于 `apps/website/`，CI 由 `npm run site:check` 校验。 |
+| **纯浏览器模式** | 0.4.0 Web 构建待发布，主入口 `/`（保留纯浏览器直填 DeepSeek Key 与本地 ZIP 导出） | 原独立 `admin-test/` 入口与 v1 个人服务已于 2026-12-26 退役收敛。 |
 
 ## 活跃跟踪与开发约定
 

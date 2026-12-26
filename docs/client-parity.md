@@ -1,3 +1,9 @@
+## 2026-12-26 · 0.4.0 发布准备
+
+Windows 与 Mac 共用桌面版本和按需读取原件的逻辑，Mac 分别构建 arm64、x64 DMG。微信端同步源码版本，沿用控制器按当前标签页刷新及系统记录过滤。编译验收通过实际切页入口检查「世界」和 DDL。服务端安装脚本停用旧价格检查，保留每日备份与维护，客户端同步协议不变。
+
+待分别验收 Windows 升级、两种 Mac 安装包、微信真机与同账号跨端同步。ECS、官网/Web 部署及微信审核需独立确认。
+
 ## 2026-12-26 桌面端账号模块拆分、IPC 命令表校验与 Web 主应用模块化懒加载
 
 - **Windows / macOS 桌面端**：将 `apps/desktop/accounts.cjs`（1,301 行 → 450 行）拆分为 `accounts-jobs.cjs`（任务轮询、AI 提交、原件提交/临时补传）与 `accounts-actions.cjs`（账号操作与凭证流）；`main.cjs` 接入源自 `packages/contracts/ipc.mjs` 的 `DesktopCommandRegistry`（生成产物 `apps/desktop/generated/ipc-commands.cjs`），对 `update` / `cloud` / `store` IPC 通道统一校验。Windows/macOS 打包配置（`apps/desktop/**/*.cjs`）自动覆盖新增模块，既有双平台行为、安全边界与 `/api/v4/*` 协议保持不变。

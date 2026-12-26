@@ -74,10 +74,10 @@ systemctl restart shixu-cloud
 for attempt in $(seq 1 20); do
   if curl -fsS http://127.0.0.1:8790/api/v4/capabilities >/dev/null; then
     ln -sfn "$release" /opt/shixu-cloud/current
-    cp "$release/deploy/sync/cloud-tariff.service" /etc/systemd/system/shixu-cloud-tariff.service
-    cp "$release/deploy/sync/cloud-tariff.timer" /etc/systemd/system/shixu-cloud-tariff.timer
-    systemctl daemon-reload
-    systemctl enable --now shixu-cloud-tariff.timer >/dev/null
+    # Older releases scheduled a price check that the runtime no longer needs.
+    systemctl disable --now shixu-cloud-tariff.timer 2>/dev/null || true
+    systemctl stop shixu-cloud-tariff.service 2>/dev/null || true
+    systemctl reset-failed shixu-cloud-tariff.service 2>/dev/null || true
     cp "$release/deploy/sync/cloud-operations.service" /etc/systemd/system/shixu-cloud-operations.service
     cp "$release/deploy/sync/cloud-operations.timer" /etc/systemd/system/shixu-cloud-operations.timer
     systemctl daemon-reload
